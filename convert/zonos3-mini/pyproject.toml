@@ -1,0 +1,30 @@
+[project]
+name = "zonos3-convert"
+version = "0.1.0"
+description = "Zyphra ZONOS3-Mini TTS (GDN/attention Full-AttnRes LM + ZAC-1 keep2_plain iSTFT decoder) -> torch.export -> coreai_torch -> Core AI .aimodel. See ./README.md."
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    # Upstream reference code (github.com/Zyphra/ZONOS3-Mini, MIT) is imported from a
+    # checkout via ZONOS3_SRC (model/src on sys.path); only its runtime deps are here.
+    "torch==2.9.1",
+    "torchaudio==2.9.1",            # upstream pin; the codec's sinc resampler
+    "descript-audio-codec==1.0.0",  # dac.nn.layers imported by the vendored codec modules
+    "tokenizers",
+    "safetensors",
+    "numpy",
+    "soundfile",
+    "huggingface-hub",
+    "coreai-torch>=0.4.1",
+    "jiwer",
+    "pydantic>=2.6,<2.10",          # required for the coreai_opt --quantize path
+    "ninja",                        # coreai_opt KMeans JIT-builds a C++ ext; ninja must be on PATH (activate the venv)
+    # coreai-opt is needed for --quantize (install separately: `uv pip install --pre "coreai-opt>=0.2.1"`)
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["zonos3_convert"]
