@@ -100,6 +100,12 @@ self-check of the palettized weights vs the fp32 HF reference):
 | palette4 | token-exact | same words; punctuation drift (2 extra commas, dropped quotes) |
 | **palette6** (shipped) | token-exact | same words + quotes; 1 extra comma ("Dinarzade, la nuit suivante,") |
 
+On-device (shipped asset) vs the fp32 HF reference: en fixture and a German
+clip are exact; the en+fr sample has the one extra comma above; a Spanish clip
+reads "vamos a probar" where HF says "vamos a aprobar" (the audio says
+"probar"); a Japanese clip drops the final "。". CPU and ANE encoders give the
+same output, so these come from palettization, not fp16 placement.
+
 `lm_head` stays fp16 (coreai-opt skips it: 100353 rows don't fit the palette
 group size), ~400 MB of the asset. Asset: **2093 MB** (`du -sm`).
 
