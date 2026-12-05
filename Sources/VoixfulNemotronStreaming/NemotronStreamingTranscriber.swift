@@ -52,6 +52,9 @@ public actor NemotronStreamingTranscriber: Transcribing {
     private nonisolated let continuation: AsyncThrowingStream<TranscriptionResult, Error>.Continuation
     private let modelURL: URL
     private let language: Language
+    /// Locale tag was `auto`/`und`/`mul`: the multilingual (Nemotron 3.5) asset
+    /// auto-detects the language; the English asset ignores it.
+    private let autoDetect: Bool
     private let chunkSize: ChunkSize
     private let mode: ProcessingMode
     private let debug: Bool
@@ -105,7 +108,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         debug: Bool = false
     ) throws {
         let tag = locale.identifier(.bcp47)
-        guard let language = Language(rawValue: tag) else {
+        guard let resolved = Language.resolve(bcp47: tag) else {
             throw VoixfulError.unsupportedLocale(tag)
         }
         guard let chunkSize = ChunkSize(rawValue: "\(chunkSizeMS)ms") else {
@@ -115,7 +118,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         }
 
         self.modelURL = modelURL
-        self.language = language
+        self.language = resolved.language; self.autoDetect = resolved.autoDetect
         self.locale = locale
         self.chunkSize = chunkSize
         self.mode = mode
@@ -143,7 +146,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         debug: Bool = false
     ) throws {
         let tag = locale.identifier(.bcp47)
-        guard let language = Language(rawValue: tag) else {
+        guard let resolved = Language.resolve(bcp47: tag) else {
             throw VoixfulError.unsupportedLocale(tag)
         }
         guard let chunkSize = ChunkSize(rawValue: "\(chunkSizeMS)ms") else {
@@ -153,7 +156,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         }
 
         self.modelURL = URL(fileURLWithPath: "/dev/null")   // unused: engine is loaded
-        self.language = language
+        self.language = resolved.language; self.autoDetect = resolved.autoDetect
         self.locale = locale
         self.chunkSize = chunkSize
         self.mode = mode
@@ -184,7 +187,8 @@ public actor NemotronStreamingTranscriber: Transcribing {
             let engine = try await NemotronStreamingEngine(
                 modelURL: modelURL,
                 language: language,
-                chunkSize: chunkSize
+                chunkSize: chunkSize,
+                autoDetectLanguage: autoDetect
             )
             // Streaming mode feeds incrementally, so the engine must be reset +
             // SOS-warmed up front. Batch mode lets transcribe() reset per call.

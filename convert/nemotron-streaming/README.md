@@ -54,7 +54,50 @@ Optional flags:
 Output: a single FP16 `.aimodel` at `--output`. Add `--quantize palette4` for the
 4-bit palettized model (7× smaller disk + RAM, faster) — see `../README.md`.
 
+## Nemotron 3.5 ASR (multilingual, 40 locales)
+
+The same pipeline converts `nvidia/nemotron-3.5-asr-streaming-0.6b`
+(`EncDecRNNTBPEModelWithPrompt`; needs **nemo-toolkit ≥ 3.0.0**, i.e. NeMo 26.06 —
+install it unpinned, it needs pydantic ≥ 2.10, which coreai-opt ≥ 0.5 accepts):
+
+```sh
+PATH=$PWD/.venv/bin:$PATH \
+python -m nemotron_convert.convert --model-id nvidia/nemotron-3.5-asr-streaming-0.6b \
+    --quantize palette4 --palette-scope ff \
+    --output nemotron-3.5-asr-streaming-0.6b-palette4.aimodel
+python -m nemotron_convert.dump_transducer --model-id nvidia/nemotron-3.5-asr-streaming-0.6b \
+    --asset nemotron-3.5-asr-streaming-0.6b-palette4.aimodel
+```
+
+Differences handled automatically (keyed on the model having a `prompt_kernel`):
+
+- **Language prompt** — NeMo concatenates a 128-dim one-hot (broadcast over time)
+  to the encoder output and projects it back to 1024 with `prompt_kernel` before
+  the joint. That fusion is baked into every `encode*` function, which gains a
+  `lang_id` `[128]` float input. Slot indices come from the checkpoint's
+  `model_defaults.prompt_dictionary` (en-US 0, de-DE 9, … `auto` 101).
+- **Left context 56** (not 70): `cache_last_channel` is `[1,24,56,1024]`; the
+  1120 ms tier is `[56,13]` (the checkpoint's *default* is `[56,3]`, so the
+  converter pins the tier per window explicitly).
+- **Vocab 13087 + blank** (language tags such as `<de-DE>` are pieces; the
+  runtime strips them).
+- **Quantization: use `--palette-scope ff`.** Whole-encoder palette4 (fine for
+  the English model) wrecks the multilingual output on-device: Spanish became
+  garbage or Cyrillic in auto mode, Japanese came out empty, while FP16 is
+  correct. Keeping the prompt MLP FP16 alone doesn't fix it. palette6 converts
+  but trips an MPSGraph conv-lowering assert at load. `ff` palettizes only the
+  conformer feed-forward Linears (attention, conv, subsampling and prompt MLP
+  stay FP16): 1.1 GB on disk (FP16 is 2.45 GB), ~0.57 GB peak footprint,
+  en/es/de match FP16 within a word, ja partly degraded.
+  Measured on M5 Pro with `say`-synthesized clips. The palettizer's C++ k-means
+  extension needs `ninja` on `PATH`, hence the `PATH=` prefix.
+- A `nemotron.json` sidecar inside the asset carries the blank id, cache shapes
+  and prompt dictionary; the Swift runtime uses it to tell the asset apart from
+  the English one (absent ⇒ English defaults).
+
 ## License
+
+- **Nemotron 3.5 ASR** `.aimodel` weights → [OpenMDW-1.1](https://openmdw.ai/license/1-1/).
 
 - This **conversion code** → Apache License 2.0 (repo root `LICENSE` / `NOTICE`).
 - The **`.aimodel` weights** → derived from `nvidia/nemotron-speech-streaming-en-0.6b`,

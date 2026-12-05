@@ -131,6 +131,19 @@ public actor NemotronStreamingEngine {
     /// single-window assets keep the historic 128-frame (1.28 s) cadence.
     private let encoderFramesPerChunk: Int
 
+    // MARK: - Asset variant (English vs multilingual Nemotron 3.5)
+
+    /// Shapes / blank id / language-prompt table from the asset's bundled
+    /// `nemotron.json` (English defaults when absent).
+    public let assetConfig: NemotronAssetConfig
+
+    /// Multilingual assets: run with the `auto` prompt (the model detects the
+    /// language and emits a `<xx-YY>` tag, surfaced in `Transcript.language`).
+    public let autoDetectLanguage: Bool
+
+    /// The `[128]` prompt one-hot fed as `lang_id` (multilingual assets only).
+    private let langId: NDArray?
+
     // MARK: - Init
 
     /// Construct a `NemotronStreamingEngine` session.
@@ -147,13 +160,38 @@ public actor NemotronStreamingEngine {
     /// - Throws: `ASRError.modelLoadFailed` if the `.aimodel` cannot be
     ///   loaded; `ASRError.missingFunction` if any of the three required
     ///   inference functions ("encode", "predict_step", "join") are missing.
+    ///   - autoDetectLanguage: Multilingual (Nemotron 3.5) assets only — use the
+    ///     checkpoint's `auto` prompt instead of `language`'s. Ignored by the
+    ///     English-only asset, which has no language prompt.
     public init(
         modelURL: URL,
         language: Language = .enUS,
-        chunkSize: ChunkSize = .ms320
+        chunkSize: ChunkSize = .ms320,
+        autoDetectLanguage: Bool = false
     ) async throws {
         self.language = language
         self.chunkSize = chunkSize
+
+        // English vs multilingual asset: shapes, blank id and the language
+        // prompt come from the bundled nemotron.json (English defaults if absent).
+        let config = try NemotronAssetConfig.load(modelURL: modelURL)
+        self.assetConfig = config
+        if config.hasLanguagePrompt {
+            let slot: Int
+            if autoDetectLanguage {
+                guard let auto = config.autoPromptSlot else {
+                    throw ASRError.modelLoadFailed("asset has no 'auto' language prompt")
+                }
+                slot = auto
+            } else {
+                slot = config.promptSlot(for: language)
+            }
+            self.langId = LangID.oneHot(slot: slot)
+            self.autoDetectLanguage = autoDetectLanguage
+        } else {
+            self.langId = nil
+            self.autoDetectLanguage = false
+        }
 
         // Load the multi-function .aimodel exactly once. The three sessions
         // share this model instance; each one loads its named function.
@@ -210,7 +248,8 @@ public actor NemotronStreamingEngine {
         let wantMelFrames = chunkSize.totalFrames * 8
         let picked = windows.first { $0.frames >= wantMelFrames } ?? (frames: 128, name: "encode")
         self.encoderFramesPerChunk = picked.frames
-        self.encoder = try await EncoderSession(model: model, functionName: picked.name)
+        self.encoder = try await EncoderSession(
+            model: model, functionName: picked.name, config: config, langId: langId)
         self.model = model
 
         // VOIXFUL_COMPUTE_DECODE: place the tiny predict/join functions on a
@@ -239,7 +278,8 @@ public actor NemotronStreamingEngine {
             joiner: self.joiner,
             // CPU predict/join when the <asset>.transducer sidecar exists
             // (dump_transducer.py) — bypasses the per-dispatch floor.
-            cpu: CPUTransducerDecoder(sidecarFor: modelURL)
+            cpu: CPUTransducerDecoder(sidecarFor: modelURL),
+            blankId: config.blankId
         )
 
         // Build the mel extractor with default settings (16 kHz, 128 mels,
@@ -271,7 +311,16 @@ public actor NemotronStreamingEngine {
         let vocabURL = fm.fileExists(atPath: insidePieces.path) ? insidePieces
             : fm.fileExists(atPath: siblingPieces.path) ? siblingPieces
             : parentDir.appendingPathComponent("vocab.txt")
-        self.tokenizer = try Tokenizer(vocabURL: vocabURL)
+        let tokenizer = try Tokenizer(vocabURL: vocabURL)
+        // Fail loudly on a pieces.txt / asset mismatch (e.g. the English vocab
+        // next to the multilingual asset) instead of detokenizing garbage.
+        let pieceCount = await tokenizer.count
+        if pieceCount > 0 && pieceCount != Int(config.blankId) {
+            throw ASRError.modelLoadFailed(
+                "vocab mismatch: \(vocabURL.lastPathComponent) has \(pieceCount) pieces, "
+                + "asset expects \(config.blankId) (blank id)")
+        }
+        self.tokenizer = tokenizer
     }
 
     // MARK: - start
@@ -307,7 +356,7 @@ public actor NemotronStreamingEngine {
         // predictors (which this checkpoint is), processing blank from a
         // fresh state produces exactly the SOS embedding.
         do {
-            try await prediction.step(token: GreedyRNNTDecoder.blankId)
+            try await prediction.step(token: assetConfig.blankId)
         } catch {
             // If the SOS warmup fails, transcription degrades to "first
             // word(s) lost" — annoying but not crashing.
@@ -565,7 +614,8 @@ public actor NemotronStreamingEngine {
             encoder = self.encoder
         } else {
             if batchEncoder == nil || batchEncoderName != encoderName {
-                batchEncoder = try await EncoderSession(model: model, functionName: encoderName)
+                batchEncoder = try await EncoderSession(
+                    model: model, functionName: encoderName, config: assetConfig, langId: langId)
                 batchEncoderName = encoderName
             }
             await batchEncoder!.reset()
@@ -696,7 +746,7 @@ public actor NemotronStreamingEngine {
             startTime: 0,
             endTime: Double(audio.count) / 16000.0
         )
-        return Transcript(text: fullText, segments: [segment], language: language.rawValue)
+        return Transcript(text: fullText, segments: [segment], language: await transcriptLanguage())
     }
 
     public func finish() async throws -> Transcript {
@@ -777,11 +827,23 @@ public actor NemotronStreamingEngine {
         return Transcript(
             text: fullText,
             segments: [segment],
-            language: language.rawValue
+            language: await transcriptLanguage()
         )
     }
 
     // MARK: - Private helpers
+
+    /// `Transcript.language`: the configured locale, or — in auto mode — the
+    /// language tag the model emitted (`"auto"` if it emitted none).
+    private func transcriptLanguage() async -> String {
+        guard autoDetectLanguage else { return language.rawValue }
+        let detected = await tokenizer.lastLangTag(tokens: allEmittedTokens)
+        if Self.trace {
+            FileHandle.standardError.write(
+                Data("[nemotron/lang] auto-detected: \(detected ?? "none")\n".utf8))
+        }
+        return detected ?? "auto"
+    }
 
     /// Slice the first `frames` time-frames out of `melBuffer` and return
     /// them as an `NDArray` of shape `[1, 128, frames]`, then drop those

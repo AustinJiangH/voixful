@@ -10,6 +10,7 @@
 # self-contained (pieces.txt bundled inside the .aimodel dir). Any backend whose
 # asset is missing is SKIPPED (not failed), so a partial model set still passes:
 #   nemotron-speech-streaming-en-0.6b-palette4.aimodel
+#   nemotron-3.5-asr-streaming-0.6b-palette4.aimodel   (multilingual; en-US + auto)
 #   parakeet-tdt-0.6b-v3-palette4.aimodel
 #   cohere-transcribe-03-2026-palette4.aimodel
 #   granite-speech-4.1-2b-nar-palette4.aimodel
@@ -28,6 +29,7 @@ cd "$(dirname "$0")/.."
 
 Q="${1:-$HOME/repos/voixful-models}"
 NEMOTRON="nemotron-speech-streaming-en-0.6b-palette4.aimodel"
+NEMOTRON35="nemotron-3.5-asr-streaming-0.6b-palette4.aimodel"
 PARAKEET="parakeet-tdt-0.6b-v3-palette4.aimodel"
 COHERE="cohere-transcribe-03-2026-palette4.aimodel"
 GRANITE="granite-speech-4.1-2b-nar-palette4.aimodel"
@@ -63,6 +65,8 @@ echo "voixful backend verification (models: $Q)"
 check "languages" "$($BIN languages 2>&1 | tr '\n' ' ')" "en-US"
 run "nemotron streaming" "$NEMOTRON" "fox"
 run "nemotron json"      "$NEMOTRON" "text" --format json
+run "nemotron 3.5 en-US" "$NEMOTRON35" "fox" --language en-US
+run "nemotron 3.5 auto"  "$NEMOTRON35" "fox" --language auto
 run "parakeet"           "$PARAKEET" "quick brown fox"
 run "cohere"             "$COHERE"   "quick brown fox"
 run "granite"            "$GRANITE"  "quick brown fox"
