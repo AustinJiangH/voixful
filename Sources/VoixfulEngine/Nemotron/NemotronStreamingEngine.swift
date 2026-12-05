@@ -837,7 +837,12 @@ public actor NemotronStreamingEngine {
     /// language tag the model emitted (`"auto"` if it emitted none).
     private func transcriptLanguage() async -> String {
         guard autoDetectLanguage else { return language.rawValue }
-        return await tokenizer.lastLangTag(tokens: allEmittedTokens) ?? "auto"
+        let detected = await tokenizer.lastLangTag(tokens: allEmittedTokens)
+        if Self.trace {
+            FileHandle.standardError.write(
+                Data("[nemotron/lang] auto-detected: \(detected ?? "none")\n".utf8))
+        }
+        return detected ?? "auto"
     }
 
     /// Slice the first `frames` time-frames out of `melBuffer` and return

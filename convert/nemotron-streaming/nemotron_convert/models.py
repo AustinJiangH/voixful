@@ -2,7 +2,9 @@
 
 Verified 2026-06-11 against `nvidia/nemotron-speech-streaming-en-0.6b` (the
 English-only sibling). The 40-language `nvidia/nemotron-3.5-asr-streaming-0.6b`
-checkpoint requires NeMo's unreleased `EncDecRNNTBPEModelWithPrompt` class.
+(`EncDecRNNTBPEModelWithPrompt`, nemo-toolkit >= 3.0.0) uses the same wrappers
+with cache_channel_size=56, vocab 13087 (+blank) and the language-prompt
+fusion (`prompt_kernel`) appended to the encoder — see NemotronEncoderForCoreAI.
 
 Real cache + tensor shapes (from probing the loaded model):
   encoder.forward_for_export inputs:
@@ -44,11 +46,20 @@ class NemotronEncoderForCoreAI(nn.Module):
         n_layers: int = 24,
         cache_channel_size: int = 70,
         cache_time_size: int = 8,
+        prompt_kernel: nn.Module | None = None,
+        num_prompts: int = 128,
     ) -> None:
         super().__init__()
         self.inner = nemo_encoder
         self.d_model = d_model
         self.n_layers = n_layers
+        # Nemotron 3.5 ASR (EncDecRNNTBPEModelWithPrompt): the language one-hot is
+        # broadcast over time, concatenated with the encoder output and projected
+        # back to d_model by `prompt_kernel` before the joint. Baked into the
+        # encoder graph so the joint / CPU transducer sidecar stay unchanged; the
+        # one-hot arrives as a float `lang_id` input (no data-dependent gather).
+        self.prompt_kernel = prompt_kernel
+        self.num_prompts = num_prompts
 
         self.register_buffer(
             "cache_last_channel",
@@ -67,6 +78,7 @@ class NemotronEncoderForCoreAI(nn.Module):
         self,
         mel_chunk: torch.Tensor,
         mel_length: torch.Tensor,
+        lang_id: torch.Tensor | None = None,
     ) -> torch.Tensor:
         enc_out, _enc_len, new_lc, new_lt, new_len = self.inner.forward_for_export(
             mel_chunk,
@@ -81,7 +93,14 @@ class NemotronEncoderForCoreAI(nn.Module):
         # `forward_for_export` returns channels-second [B, d_model, T_out]. Transpose
         # to channels-last [B, T_out, d_model] so the Swift greedy decoder can iterate
         # `t` over `shape[1]` (the convention assumed by GreedyRNNTDecoder.swift).
-        return enc_out.transpose(1, 2).contiguous()
+        enc = enc_out.transpose(1, 2)
+        if self.prompt_kernel is not None:
+            # lang_id: [num_prompts] one-hot -> [1, T_out, num_prompts], exactly
+            # NeMo's `prompt.scatter_` result, then cat + prompt_kernel.
+            prompt = lang_id.reshape(1, 1, self.num_prompts).to(enc.dtype).expand(
+                enc.shape[0], enc.shape[1], self.num_prompts)
+            enc = self.prompt_kernel(torch.cat([enc, prompt], dim=-1))
+        return enc.contiguous()
 
 
 class NemotronPredictionForCoreAI(nn.Module):

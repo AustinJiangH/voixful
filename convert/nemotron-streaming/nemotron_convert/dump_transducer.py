@@ -32,8 +32,13 @@ def main(argv: list[str] | None = None) -> int:
 
     m = nemo_asr.models.ASRModel.from_pretrained(args.model_id)
     lstm = m.decoder.prediction["dec_rnn"].lstm
+    # Blank == SP vocab size: 1024 (English) / 13087 (Nemotron 3.5 ASR). The
+    # language-prompt kernel is baked into the encoder graph, so the joint
+    # weights dumped here see already-projected 1024-dim encoder steps.
+    blank = int(m.decoder.blank_idx)
+    assert m.joint.joint_net[2].weight.shape[0] == blank + 1, "joint head != vocab + blank"
     tensors = [
-        ("embed.weight", m.decoder.prediction["embed"].weight),          # [1025, 640]
+        ("embed.weight", m.decoder.prediction["embed"].weight),          # [blank+1, 640]
         ("lstm.l0.w_ih", lstm.weight_ih_l0), ("lstm.l0.w_hh", lstm.weight_hh_l0),
         ("lstm.l0.b_ih", lstm.bias_ih_l0), ("lstm.l0.b_hh", lstm.bias_hh_l0),
         ("lstm.l1.w_ih", lstm.weight_ih_l1), ("lstm.l1.w_hh", lstm.weight_hh_l1),
@@ -51,8 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     manifest: dict = {
         "format": 1,
         "model_id": args.model_id,
-        "blank_id": 1024,
-        "token_logits": 1025,   # full head: 1024 SP tokens + blank; no duration tail
+        "blank_id": blank,
+        "token_logits": blank + 1,   # full head: SP tokens + blank; no duration tail
         "durations": [],        # plain RNN-T
         "pred_hidden": 640,
         "joint_hidden": 640,
