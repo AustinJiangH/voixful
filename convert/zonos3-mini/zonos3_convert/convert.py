@@ -191,12 +191,19 @@ def main(argv=None) -> int:
     codec = U.load_codec()
     core = LMCore(lm).eval()
     quant = {"experts": args.experts, "rest": args.rest, "codec": args.codec}
+    if args.lm_dtype == "fp16":
+        # fp16 graph (weights + activations); the GDN recurrence stays fp32 (models.LMCore.gdn), and so do the
+        # tiny per-head GDN params
+        core = core.half()
+        for m in core.L:
+            for name in ("neg_a", "dt_bias"):
+                if hasattr(m, name):
+                    getattr(m, name).data = getattr(m, name).data.float()
     if args.experts != "none" or args.rest != "none":
         from .quantize import palettize_core
 
-        core = palettize_core(core, args.experts, args.rest, args.workers)
-    if args.lm_dtype == "fp16":
-        core = core.half()
+        core = palettize_core(core, args.experts, args.rest, args.workers,
+                              dtype=torch.float16 if args.lm_dtype == "fp16" else torch.float32)
     print(f"loaded {time.time() - t0:.0f}s")
 
     converter = coreai_torch.TorchConverter()

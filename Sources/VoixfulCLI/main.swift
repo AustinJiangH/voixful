@@ -275,8 +275,14 @@ struct Speak: AsyncParsableCommand {
     @Option(help: "Write a 16-bit 44.1 kHz WAV here instead of playing.")
     var output: String?
 
-    @Flag(help: "Print timing (time to first audio, real-time factor) to stderr.")
+    @Flag(help: "Print timing (time to first audio, real-time factor, peak memory) to stderr.")
     var stats: Bool = false
+
+    @Flag(help: "Run every graph once before synthesizing (first-run compile off the request; timing aid).")
+    var prewarm: Bool = false
+
+    @Option(name: .customLong("repeat"), help: "Synthesize the text N times in one process (timing aid; the output keeps the last take).")
+    var repeats: Int = 1
 
     func run() async throws {
         let url = URL(fileURLWithPath: model)
@@ -296,21 +302,35 @@ struct Speak: AsyncParsableCommand {
         }
         var opts = SynthesisOptions(seed: seed, temperature: temperature)
         if let rateBucket { opts.speakingRate = .bucket(rateBucket) } else if let rate { opts.speakingRate = .bytesPerSecond(rate) }
-        let t0 = CFAbsoluteTimeGetCurrent()
-        var first: Double? = nil
+        if prewarm {
+            let tp = CFAbsoluteTimeGetCurrent()
+            try await tts.prewarm()
+            if stats {
+                FileHandle.standardError.write(Data(String(format: "prewarm=%.2fs\n", CFAbsoluteTimeGetCurrent() - tp).utf8))
+            }
+        }
         var samples: [Float] = []
         let player = output == nil ? try StreamingPlayer(sampleRate: tts.sampleRate) : nil
-        for try await chunk in tts.synthesize(text, voice: chosen, locale: locale, options: opts) {
-            if first == nil { first = CFAbsoluteTimeGetCurrent() - t0 }
-            samples += chunk.samples
-            player?.schedule(chunk.samples)
-        }
-        let total = CFAbsoluteTimeGetCurrent() - t0
-        let seconds = Double(samples.count) / tts.sampleRate
-        if stats {
-            FileHandle.standardError.write(Data(String(
-                format: "voice=%@ audio=%.2fs total=%.2fs first_audio=%.3fs rtf=%.3f\n",
-                (chosen?.name ?? "-") as NSString, seconds, total, first ?? -1, seconds > 0 ? total / seconds : 0).utf8))
+        for _ in 0..<max(1, repeats) {
+            samples = []
+            let t0 = CFAbsoluteTimeGetCurrent()
+            var first: Double? = nil
+            for try await chunk in tts.synthesize(text, voice: chosen, locale: locale, options: opts) {
+                if first == nil { first = CFAbsoluteTimeGetCurrent() - t0 }
+                samples += chunk.samples
+                player?.schedule(chunk.samples)
+            }
+            let total = CFAbsoluteTimeGetCurrent() - t0
+            let seconds = Double(samples.count) / tts.sampleRate
+            if stats {
+                // phys_footprint (what Activity Monitor calls Memory): RSS also counts the clean, file-backed
+                // pages of the mmapped weights and compiled-graph cache, which overstates real use many-fold.
+                let (now, peak) = memoryFootprint()
+                FileHandle.standardError.write(Data(String(
+                    format: "voice=%@ audio=%.2fs total=%.2fs first_audio=%.3fs rtf=%.3f footprint=%.0fMB peak_footprint=%.0fMB\n",
+                    (chosen?.name ?? "-") as NSString, seconds, total, first ?? -1, seconds > 0 ? total / seconds : 0,
+                    now, peak).utf8))
+            }
         }
         if let output {
             try WAVEncoder.data(samples: samples, sampleRate: Int(tts.sampleRate))
@@ -377,4 +397,17 @@ struct Voices: AsyncParsableCommand {
             print("\(v.name.padding(toLength: 10, withPad: " ", startingAt: 0)) \(v.language.padding(toLength: 3, withPad: " ", startingAt: 0)) \(v.gender)\(style)")
         }
     }
+}
+
+/// (current, peak) physical footprint of this process in MB.
+func memoryFootprint() -> (Double, Double) {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let kr = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    guard kr == KERN_SUCCESS else { return (-1, -1) }
+    return (Double(info.phys_footprint) / 1_048_576, Double(info.ledger_phys_footprint_peak) / 1_048_576)
 }
