@@ -77,6 +77,24 @@ run "qwen3-asr 0.6b"     "$QWEN3_06" "test of the speech recognition"
 run "qwen3-asr 1.7b"     "$QWEN3_17" "test of the speech recognition"
 run "granite-speech-5"   "$GRANITE5" "quick brown fox"
 
+# Text-to-speech: speak -> transcribe round trip (needs a STT asset too).
+ZONOS3="${ZONOS3_ASSET:-$Q/2026-12/tts/zonos3-mini-e6m8-fp16.aimodel}"
+STT_RT="${STT_ASSET:-$Q/2026-12/qwen3-asr-0.6b-palette4.aimodel}"
+if [ -e "$ZONOS3" ] && [ -e "$STT_RT" ]; then
+  check "zonos3 voices" "$($BIN voices --model "$ZONOS3" 2>&1 | tr '\n' ' ')" "Wyatt"
+  TTS_WAV="$(mktemp -t zonos3).wav"
+  "$BIN" speak "The quick brown fox jumps over the lazy dog." --model "$ZONOS3" --voice Wyatt --seed 11 \
+    --output "$TTS_WAV" >/dev/null 2>&1
+  check "zonos3 speak (en round trip)" "$($BIN transcribe "$TTS_WAV" --model "$STT_RT" 2>&1)" "quick brown fox jumps"
+  "$BIN" speak "Wir fahren am Wochenende mit dem Zug nach Berlin." --model "$ZONOS3" --voice Liesel --seed 11 \
+    --output "$TTS_WAV" >/dev/null 2>&1
+  check "zonos3 speak (de round trip)" "$($BIN transcribe "$TTS_WAV" --model "$STT_RT" 2>&1)" "Zug nach Berlin"
+  rm -f "$TTS_WAV"
+  check "stt refuses tts asset" "$($BIN transcribe "$WAV" --model "$ZONOS3" 2>&1)" "text-to-speech"
+else
+  echo "  ⏭️  zonos3 tts round trip (asset $ZONOS3 or $STT_RT not found)"; skip=$((skip+1))
+fi
+
 echo ""
 echo "TOTAL: $pass passed, $fail failed, $skip skipped"
 echo "(live mic TUI: 'voixful mic --model <$NEMOTRON>' — test manually)"
