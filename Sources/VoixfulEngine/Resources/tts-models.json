@@ -15,12 +15,12 @@
       "streaming": true,
       "shortDescription": "Multilingual on-device TTS with 27 stock voices, streamed 44.1 kHz audio.",
       "license": "Apache-2.0",
-      "excludeFromDownloads": true,
-      "notes": "Local conversion only (convert/zonos3-mini); no hosted asset yet. Voice cloning, emotion/steering controls, speech editing and text normalization are not in v1; a very short text on its own (one or two words) is often garbled (length-capped to about 2 s).",
+      "excludeFromDownloads": false,
+      "notes": "Published on Hugging Face; rebuild with convert/zonos3-mini. Voice cloning, emotion/steering controls, speech editing and text normalization are not in v1; a very short text on its own (one or two words) is often garbled (length-capped to about 2 s).",
       "download": {
         "source": "huggingface",
-        "repo": "",
-        "revision": "",
+        "repo": "AustinJiangH/voixful-zonos3-mini",
+        "revision": "main",
         "assetName": "zonos3-mini-e6m8-fp16-r3.aimodel"
       }
     }

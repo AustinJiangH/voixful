@@ -125,8 +125,8 @@ the fp32 take with the same seed):
 | (fp32, a different seed: natural take-to-take spread) | | 15/15 | 6.62 dB | |
 
 The mel distance is within seed-to-seed spread for every passing variant, so it
-does not rank them; it cannot detect subtle quality loss, and **nobody has listened
-to any output** — see `~/repos/voixful-models/2026-12/tts/samples/`. Palettized
+does not rank them; it cannot detect subtle quality loss. Beyond the round trips, the only
+quality check is one informal listening pass over eight samples of the shipped asset. Palettized
 weights do not speed up the GPU graph by themselves (expanded at load); the fp16
 graph does. The decoder stays fp32 (upstream runs it fp32; not quantized).
 "Mixers" = GDN `in_proj`, attention `wq`/`wkv`/`wo`/`gater` (upstream's 8-bit set);

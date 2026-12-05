@@ -97,6 +97,6 @@ This card describes the Nemotron asset. Voixful's TTS asset,
 [`Zyphra/ZAC-1`](https://huggingface.co/Zyphra/ZAC-1) (`keep2_plain` decoder), both
 **Apache-2.0** — retain Zyphra's attribution when redistributing. Its LM is fp16 with
 6-bit palettized MoE experts and 8-bit palettized attention/GDN projections (the MoE
-router stays fp32, as upstream); the decoder is fp32. It is not hosted yet; build it with `convert/zonos3-mini` (see its
-README for the measured round-trip results and limitations — output quality has not
-been reviewed by ear).
+router stays fp32, as upstream); the decoder is fp32. It is hosted at
+`AustinJiangH/voixful-zonos3-mini`; rebuild it with `convert/zonos3-mini` (see its
+README for the measured round-trip results and limitations).
