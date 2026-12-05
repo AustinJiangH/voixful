@@ -31,6 +31,17 @@
 //      encoder pass with right-context padding, then returns the full
 //      Transcript.
 //
+// Concurrency: every public entry point (`start`, `feed`, `finish`,
+// `transcribe`) runs under one `SerialGate`, so each call is atomic with
+// respect to the others even though the actor is reentrant — a `start()`
+// (e.g. a resident model's next transcriber) can no longer reset the caches
+// under an in-flight `feed`/`transcribe`, and two batch `transcribe`s can no
+// longer interleave their resets and decodes. What the gate CANNOT do is keep
+// a streaming session alive across another utterance: the engine holds ONE
+// utterance's state, and `transcribe` (like `start`) begins a fresh one. So a
+// batch `transcribe` issued between a session's `feed` calls ends that
+// session; drive one utterance at a time per engine instance.
+//
 // chunkSize is stored at init; the encoder does NOT take it as an input
 // (`att_context_size` is baked into the model — but if convert.py exports a
 // dynamic-shape model per the open question, chunkSize only affects
@@ -335,6 +346,15 @@ public actor NemotronStreamingEngine {
     ///
     /// Idempotent: calling twice in a row has the same effect as calling once.
     public func start() async {
+        await gate.withLockIgnoringCancellation { await startLocked() }
+    }
+
+    /// Serializes `start`/`feed`/`finish`/`transcribe` (see the file header).
+    /// The streaming calls ignore cancellation (they keep their pre-gate
+    /// behavior: a reset must always happen); `transcribe` is cancellable.
+    private let gate = SerialGate()
+
+    private func startLocked() async {
         // Reset all four stateful components together. Order doesn't matter
         // (they don't observe each other's state during reset), but doing
         // them in this fixed order makes the call site easy to audit.
@@ -404,6 +424,10 @@ public actor NemotronStreamingEngine {
     /// - Throws: `ASRError.missingOutput` or session-specific errors if any
     ///   of the inference functions fail.
     public func feed(_ samples: [Float]) async throws -> [PartialHypothesis] {
+        try await gate.withLockIgnoringCancellation { try await feedLocked(samples) }
+    }
+
+    private func feedLocked(_ samples: [Float]) async throws -> [PartialHypothesis] {
         // Append the new audio to our buffer. The mel extractor manages its
         // own hop-overlap carryover, so we'll drain `audioBuffer` to it as
         // a single contiguous block per feed call.
@@ -586,7 +610,11 @@ public actor NemotronStreamingEngine {
     }
 
     public func transcribe(audio: [Float], warmup: Bool = true) async throws -> Transcript {
-        await self.start()
+        try await gate.withLock { try await transcribeLocked(audio: audio, warmup: warmup) }
+    }
+
+    private func transcribeLocked(audio: [Float], warmup: Bool) async throws -> Transcript {
+        await startLocked()
         var perf = PerfCounters()
         perf.audioMs = Double(audio.count) / 16.0  // ms (16 kHz)
 
@@ -706,6 +734,10 @@ public actor NemotronStreamingEngine {
         }
 
         for chunkIdx in 0..<totalChunks {
+            // A superseded pass stops between chunks — here no look-ahead
+            // encode is outstanding, so nothing keeps touching the encoder
+            // caches after the gate is released.
+            try Task.checkCancellation()
             let nextStart = (chunkIdx + 1) * chunkSamples
             let nextTask: Task<(NDArray, Double, Double, Double), Error>? = nextStart < audio.count
                 ? Task {
@@ -718,7 +750,15 @@ public actor NemotronStreamingEngine {
 
             // 4. Decoder for chunk N (Swift loop + many ANE joiner/predict calls).
             let decStart = Date()
-            let newTokens = try await decoder.decode(encoderOutput: currentEncOut)
+            let newTokens: [Int32]
+            do {
+                newTokens = try await decoder.decode(encoderOutput: currentEncOut)
+            } catch {
+                // Drain the look-ahead encode before leaving the gate so it
+                // can't run on the encoder caches under the next call.
+                _ = try? await nextTask?.value
+                throw error
+            }
             perf.decodeMs += Date().timeIntervalSince(decStart) * 1000
 
             perf.copyMs += currentTimings.cpy
@@ -750,6 +790,10 @@ public actor NemotronStreamingEngine {
     }
 
     public func finish() async throws -> Transcript {
+        try await gate.withLockIgnoringCancellation { try await finishLocked() }
+    }
+
+    private func finishLocked() async throws -> Transcript {
         // If we have any leftover mel frames (< framesPerChunk), pad them
         // with zeros to a full chunk and run the encoder one last time.
         //

@@ -296,15 +296,7 @@ public actor Qwen3ASREngine {
     private let transcribeGate = SerialGate()
 
     public func transcribe(audio: [Float]) async throws -> Transcript {
-        await transcribeGate.acquire()
-        do {
-            let result = try await transcribeLocked(audio: audio)
-            await transcribeGate.release()
-            return result
-        } catch {
-            await transcribeGate.release()
-            throw error
-        }
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
     }
 
     private func transcribeLocked(audio: [Float]) async throws -> Transcript {
@@ -340,6 +332,7 @@ public actor Qwen3ASREngine {
         let tMel = CFAbsoluteTimeGetCurrent()
 
         let encode = try await fn(window.encodeName)
+        try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
             inputs: ["mel": melND, "mel_length": lenND],
             states: InferenceFunction.MutableViews())
@@ -351,6 +344,9 @@ public actor Qwen3ASREngine {
         // use the manifest audio_len — not a duration-scaled slice.
         let audioRows = window.audioLen
         let tEnc = CFAbsoluteTimeGetCurrent()
+        // A superseded pass (cancelled while encoding) stops here instead of
+        // decoding and holding the gate in front of the pass that replaced it.
+        try Task.checkCancellation()
 
         let preE = try await embedIDs(asrPre)
         let postE = try await embedIDs(asrPost)

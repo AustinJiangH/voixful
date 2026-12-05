@@ -11,9 +11,19 @@
 // Cost model: one full-clip transcribe per refresh. That's only viable
 // because these engines are fast (Granite ~0.3 s, Parakeet ~0.07 s for
 // clips in the smallest windows) and window-laddered — short live buffers
-// hit small windows. Refreshes never overlap (an in-flight pass gates the
-// next; audio keeps accumulating meanwhile), so a slow pass degrades to a
-// lower refresh rate, never to a queue.
+// hit small windows. Refreshes never overlap each other (an in-flight pass
+// gates the next; audio keeps accumulating meanwhile), so a slow pass degrades
+// to a lower refresh rate, never to a queue.
+//
+// Overlap with the FINAL pass (and with a superseding transcriber on a shared
+// resident engine) is allowed at this layer: `finalize()`/`cancel()` cancel an
+// abandoned refresh without awaiting it. Correctness does not depend on that
+// pass having stopped — every engine runs `transcribe` under its own
+// `SerialGate`, so passes on one engine execute one at a time in FIFO order,
+// and a cancelled pass leaves at its next checkpoint (gate admission, after
+// the encode, per decode step) without touching shared state. Awaiting the
+// abandoned pass here would add nothing: the final already queues behind it
+// on the gate for exactly that long.
 
 import AVFoundation
 import Foundation
@@ -278,7 +288,9 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
             // pass, so don't wait it out: bump the generation (its result, if it
             // ever lands, is now stale and won't yield) and — when no head-commit
             // is in flight — drop our in-flight flag and cancel the detached pass
-            // so it stops burning the ANE and frees it for the final sooner. A
+            // so it stops burning the ANE and frees it for the final sooner (the
+            // final then waits on the engine's gate only until that pass hits
+            // its next cancellation checkpoint — never runs alongside it). A
             // head-commit, by contrast, mutates committedText/utterance and must
             // never be cancelled: leave `refreshTask` alone while one is running.
             refreshGeneration &+= 1
@@ -315,12 +327,13 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     }
 
     /// Prompt, cooperative cancel. Sets the stop flag so no NEW refresh pass is
-    /// started, cancels the single in-flight detached pass (which trips
-    /// `Task.isCancelled` in the engine's decode loop so even that pass bails
-    /// early), and finishes the results stream — WITHOUT awaiting the in-flight
-    /// pass. So the shared (resident) engine is freed for the next job with at
-    /// most one already-dispatched Core AI call left to drain; no final result is
-    /// emitted for the cancelled job.
+    /// started, cancels the single in-flight detached pass (it leaves at the
+    /// engine's next cancellation checkpoint — gate admission, after the
+    /// encode, or the next decode step), and finishes the results stream —
+    /// WITHOUT awaiting the in-flight pass. The next job on a shared (resident)
+    /// engine queues behind that draining pass on the engine's `SerialGate`, so
+    /// it can never interleave with it; no final result is emitted for the
+    /// cancelled job.
     public func cancel() async {
         cancelled = true
         refreshTask?.cancel()

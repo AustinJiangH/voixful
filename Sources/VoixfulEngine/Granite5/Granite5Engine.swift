@@ -261,15 +261,7 @@ public actor Granite5Engine {
     private let transcribeGate = SerialGate()
 
     public func transcribe(audio: [Float]) async throws -> Transcript {
-        await transcribeGate.acquire()
-        do {
-            let result = try await transcribeLocked(audio: audio)
-            await transcribeGate.release()
-            return result
-        } catch {
-            await transcribeGate.release()
-            throw error
-        }
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
     }
 
     private func transcribeLocked(audio: [Float]) async throws -> Transcript {
@@ -303,6 +295,7 @@ public actor Granite5Engine {
 
         let encode = try await fn(window.encodeName)
         let tLoad = CFAbsoluteTimeGetCurrent()
+        try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
             inputs: ["audio": audioND, "length": lengthND],
             states: InferenceFunction.MutableViews())
@@ -310,6 +303,9 @@ public actor Granite5Engine {
             throw ASRError.missingOutput("audio_embeds")
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
+        // A superseded pass (cancelled while encoding) stops here instead of
+        // decoding and holding the gate in front of the pass that replaced it.
+        try Task.checkCancellation()
 
         let preE = try await embedIDs(asrPre)
         let postE = try await embedIDs(asrPost)

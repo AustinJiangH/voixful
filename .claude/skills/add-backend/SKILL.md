@@ -79,6 +79,48 @@ Reuse `Shared/` infra (MelExtractor, SentencePieceTokenizer, NDArrayHelpers,
 CPUTransducerDecoder, EncodeWindows). Nothing is shared *across* models except
 `Shared/`, so odd deps don't leak.
 
+**Gate every entry point — no exceptions.** Actors are reentrant: while one
+`transcribe` is suspended in an `InferenceFunction.run`, another call enters
+the same actor. The live transcriber (`finalize()`/`cancel()` abandon a refresh
+without awaiting it) and resident models (the next transcriber starts while
+the old pass drains) *do* issue overlapping calls on one engine. So every
+engine runs its public per-call entry points under a `SerialGate`
+(`Shared/SerialGate.swift`) — **whether or not it keeps per-call state on the
+actor today** (prediction/LSTM state, K/V caches, encoder caches, a stateful
+mel, even just the lazy `loaded`/`pending` function tables). Parakeet once
+skipped this and lost sentence heads when a cancelled refresh's reset/seed
+interleaved with the final pass's.
+
+```swift
+private let transcribeGate = SerialGate()
+
+public func transcribe(audio: [Float]) async throws -> Transcript {
+    try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+}
+
+private func transcribeLocked(audio: [Float]) async throws -> Transcript {
+    // ... mel ...
+    try Task.checkCancellation()   // before the (uninterruptible) encode
+    // ... encode ...
+    try Task.checkCancellation()   // after the encode: a superseded pass stops here
+    // ... decode loop with try Task.checkCancellation() per step/frame ...
+}
+```
+
+- `withLock` runs the body on the engine actor, releases on return/throw, and
+  throws `CancellationError` *before* the body if the task is cancelled (queued
+  or just admitted) — so a superseded pass resets nothing. Never call a gated
+  entry point from inside another gated body (the gate is not reentrant —
+  call the `…Locked` variant).
+- Put a `try Task.checkCancellation()` before and after the encode and in the
+  decode loop. The pre-encode check matters: a live refresh superseded by
+  `finalize()` right after admission otherwise makes the final wait out a full
+  encode (measured on Parakeet: finalize 110 → 66 ms).
+  Don't leave unstructured child tasks running past a throw (Nemotron's batch
+  path drains its look-ahead encode before rethrowing).
+- Streaming engines gate `start`/`feed`/`finish` too
+  (`withLockIgnoringCancellation` when a reset must always happen).
+
 ### 3. Registry 1 — detection (`Sources/VoixfulEngine/Shared/BackendDetection.swift`)
 Add the enum case and a `classify` rule. **Order matters** — most specific first,
 because several backends share stateless `encode_<T>` functions:

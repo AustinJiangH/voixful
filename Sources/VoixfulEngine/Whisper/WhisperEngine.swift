@@ -226,7 +226,19 @@ public actor WhisperEngine {
         }
     }
 
+    /// One transcription at a time (see SerialGate's engine rule). No per-call
+    /// decode state lives on the actor (K/V caches are call-local, `WhisperMel`
+    /// is immutable) — only the lazy `loaded`/`pending` function tables — so
+    /// this gate is for uniformity: no double function loads, no concurrent
+    /// runs of one `InferenceFunction`, and a cancelled (superseded) pass
+    /// leaves before doing any work.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
 
         // Mel -> fixed [1, nMels, melFrames] (30 s window, pad/trim in-front-end).
@@ -242,6 +254,7 @@ public actor WhisperEngine {
 
         // Encode once -> [1, tEnc, dModel].
         let encode = try await fn("whisper_encode")
+        try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
             inputs: ["input_features": melND],
             states: InferenceFunction.MutableViews())
@@ -249,6 +262,9 @@ public actor WhisperEngine {
             throw ASRError.missingOutput("encoder_hidden_states")
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
+        // A superseded pass (cancelled while encoding) stops here instead of
+        // decoding and holding the gate in front of the pass that replaced it.
+        try Task.checkCancellation()
 
         let emitted = try await decode(step: try await fn("whisper_decode"), enc: enc)
         if Self.traceDecode {

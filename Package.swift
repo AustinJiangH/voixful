@@ -183,7 +183,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VoixfulEngineTests",
-            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulSpeech", "VoixfulKit", "VoixfulSynthesis", "VoixfulZonos3"]
+            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulParakeetTDT", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulSpeech", "VoixfulKit", "VoixfulSynthesis", "VoixfulZonos3"]
         ),
     ]
 )
