@@ -100,9 +100,9 @@ final class TokenizerTests: XCTestCase {
                 piece = trimmed
             }
             if piece.isEmpty { continue }
-            // Skip the blank id (13087) and any lang-tag pieces — they're
-            // tested separately.
-            if Int32(idx) == GreedyRNNTDecoder.blankId { continue }
+            // Skip lang-tag pieces — they're tested separately. (Every line is
+            // a real piece; blank is one past the end, so there's no blank id
+            // to skip — and 1024 is a real piece in the multilingual vocab.)
             if Tokenizer.isLangTag(piece) { continue }
             idsToTest.append(Int32(idx))
             expectedPieces.append(piece)
@@ -149,9 +149,7 @@ final class TokenizerTests: XCTestCase {
             }
             if Tokenizer.isLangTag(piece) {
                 if langTagID == nil { langTagID = Int32(idx) }
-            } else if !piece.isEmpty,
-                      Int32(idx) != GreedyRNNTDecoder.blankId,
-                      contentID == nil {
+            } else if !piece.isEmpty, contentID == nil {
                 contentID = Int32(idx)
                 contentPiece = piece
             }
@@ -199,5 +197,51 @@ final class TokenizerTests: XCTestCase {
             throw XCTSkip("fixture \(name) absent at \(url.path) — see fixtures/README.md")
         }
         return url
+    }
+
+    // MARK: - Synthetic vocab (no fixture needed)
+
+    /// Write a one-piece-per-line vocab to a temp file and load it.
+    private func syntheticTokenizer(_ pieces: [String]) throws -> Tokenizer {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vocab-\(UUID().uuidString).txt")
+        try pieces.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return try Tokenizer(vocabURL: url)
+    }
+
+    /// Nemotron 3.5 emits `▁ <xx-YY>` after terminal punctuation. Stripping the
+    /// tag must leave exactly the tag-free text: no doubled space mid-string,
+    /// no trailing space at the end.
+    func testStrippedTagLeavesNoExtraSpaces() async throws {
+        // ids:          0          1    2         3          4
+        let tok = try syntheticTokenizer(["\u{2581}Hallo", ".", "\u{2581}", "<de-DE>", "\u{2581}Wie"])
+        let plain = await tok.decode(tokens: [0, 1], stripLangTags: true)
+        let trailingTag = await tok.decode(tokens: [0, 1, 2, 3], stripLangTags: true)
+        XCTAssertEqual(trailingTag, plain, "a trailing tag must not leave a trailing space")
+        let midTag = await tok.decode(tokens: [0, 1, 2, 3, 4], stripLangTags: true)
+        XCTAssertEqual(midTag, plain + " Wie", "a mid-string tag must not leave a doubled space")
+        let kept = await tok.decode(tokens: [0, 1, 2, 3], stripLangTags: false)
+        XCTAssertTrue(kept.contains("<de-DE>"))
+        let tag = await tok.lastLangTag(tokens: [0, 1, 2, 3, 4])
+        XCTAssertEqual(tag, "de-DE")
+    }
+
+    /// Tag-free output is byte-identical to the plain join (the English model's
+    /// path): the space collapse only runs when a tag was removed.
+    func testNoTagOutputUnchanged() async throws {
+        let tok = try syntheticTokenizer(["\u{2581}a", "\u{2581}", "\u{2581}b"])
+        let out = await tok.decode(tokens: [0, 1, 2], stripLangTags: true)
+        XCTAssertEqual(out, " a  b")
+    }
+
+    /// Id 1024 is the English model's blank but a real piece in the 13087-piece
+    /// multilingual vocab; it must decode, while an id past the vocab is skipped.
+    func testId1024DecodesInLargeVocab() async throws {
+        var pieces = (0..<1100).map { "\u{2581}p\($0)" }
+        pieces[1024] = "\u{2581}real"
+        let tok = try syntheticTokenizer(pieces)
+        let out = await tok.decode(tokens: [1024, 1100], stripLangTags: true)
+        XCTAssertEqual(out, " real")
     }
 }

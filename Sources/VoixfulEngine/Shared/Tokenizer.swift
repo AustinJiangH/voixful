@@ -189,8 +189,11 @@ public actor Tokenizer {
             // Nemotron 3.5 emits `▁ <xx-YY>` after terminal punctuation; dropping
             // the tag leaves a doubled space. Collapse only when a tag was removed
             // so tag-free output (the English model) is byte-identical.
+            // A tag after the final punctuation also leaves a trailing space.
             guard strippedTag else { return text }
-            return text.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
+            var collapsed = text.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
+            while collapsed.hasSuffix(" ") { collapsed.removeLast() }
+            return collapsed
         }
 
         // No vocab loaded — emit the one-shot stub-mode warning and return
