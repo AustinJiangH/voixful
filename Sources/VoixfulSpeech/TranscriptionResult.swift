@@ -26,16 +26,23 @@ public struct TranscriptionResult: @unchecked Sendable {
     /// Alternative transcriptions, when `.alternativeTranscriptions` is set.
     public let alternatives: [TranscriptionAlternative]
 
+    /// The language the backend detected for this result (BCP-47, e.g.
+    /// `"de-DE"`), when it auto-detected one. `nil` when the backend was told
+    /// the language or doesn't report it — the caller's locale applies then.
+    public let detectedLanguage: String?
+
     public init(
         text: AttributedString,
         range: CMTimeRange,
         isFinal: Bool,
-        alternatives: [TranscriptionAlternative] = []
+        alternatives: [TranscriptionAlternative] = [],
+        detectedLanguage: String? = nil
     ) {
         self.text = text
         self.range = range
         self.isFinal = isFinal
         self.alternatives = alternatives
+        self.detectedLanguage = detectedLanguage
     }
 }
 

@@ -154,7 +154,7 @@ struct Transcribe: AsyncParsableCommand {
         case "json":
             let payload = TranscriptJSON(
                 text: text,
-                language: language,
+                language: result.detectedLanguage ?? language,
                 start: result.range.start.seconds,
                 duration: result.range.duration.seconds
             )
