@@ -24,6 +24,7 @@ import VoixfulGraniteTurboCTC
 import VoixfulCanaryQwen
 import VoixfulWhisper
 import VoixfulQwen3ASR
+import VoixfulGraniteSpeech5
 
 /// Inputs a batch (file/one-shot) transcriber needs.
 public struct BatchContext: Sendable {
@@ -166,6 +167,12 @@ public enum BackendRegistry {
             return fullContext(
                 Qwen3ASREngine.self,
                 batch: { ctx in Qwen3ASRTranscriber(
+                    modelURL: ctx.modelURL, piecesURL: ctx.piecesURL, locale: ctx.locale) })
+
+        case .granite5:
+            return fullContext(
+                Granite5Engine.self,
+                batch: { ctx in Granite5Transcriber(
                     modelURL: ctx.modelURL, piecesURL: ctx.piecesURL, locale: ctx.locale) })
         }
     }

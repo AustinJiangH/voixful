@@ -20,6 +20,21 @@ final class BackendClassifyTests: XCTestCase {
             .qwen3)
     }
 
+    func testGranite5ByStepEntrypoint() {
+        // Granite Speech 5 ships a distinct `step_granite5` AR entrypoint; its
+        // stateless encode_<F>/embed/prefill_g5 functions must not fall through
+        // to Parakeet, and the other SALM keys must not claim it.
+        let g5: Set<String> = ["encode_400", "encode_1000", "encode_1800", "embed_128",
+                               "prefill_g5_160", "prefill_g5_256", "prefill_g5_416", "step_granite5"]
+        XCTAssertEqual(ModelBackend.classify(fns(g5)), .granite5)
+        // ...and it can't shadow the neighbours: none of their assets carry it.
+        XCTAssertEqual(
+            ModelBackend.classify(fns(["encode_1000", "embed_256", "prefill_asr_160", "step_qwen3"])),
+            .qwen3)
+        XCTAssertEqual(ModelBackend.classify(fns(["encode_200", "edit_40_64"])), .granite)
+        XCTAssertEqual(ModelBackend.classify(fns(["ctc_512", "ctc_1024"])), .turboctc)
+    }
+
     func testCanaryByStepEntrypoint() {
         XCTAssertEqual(
             ModelBackend.classify(fns(

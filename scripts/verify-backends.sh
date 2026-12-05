@@ -18,6 +18,7 @@
 #   whisper-base-palette4.aimodel
 #   qwen3-asr-0.6b-palette4.aimodel
 #   qwen3-asr-1.7b-palette4.aimodel
+#   granite-speech-5.0-2b-palette4.aimodel
 #
 # Builds release if needed, runs each present backend on fixtures/sample.wav, and
 # checks the transcript. Exits non-zero on any failure.
@@ -35,6 +36,7 @@ CANARY="canary-qwen-2.5b-palette4.aimodel"
 WHISPER="whisper-base-palette4.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
+GRANITE5="granite-speech-5.0-2b-palette4.aimodel"
 WAV="fixtures/sample.wav"
 BIN=".build/release/voixful"
 
@@ -69,6 +71,7 @@ run "canary-qwen"        "$CANARY"   "quick brown fox"
 run "whisper"            "$WHISPER"  "quick brown fox"
 run "qwen3-asr 0.6b"     "$QWEN3_06" "quick brown fox"
 run "qwen3-asr 1.7b"     "$QWEN3_17" "quick brown fox"
+run "granite-speech-5"   "$GRANITE5" "quick brown fox"
 
 echo ""
 echo "TOTAL: $pass passed, $fail failed, $skip skipped"
