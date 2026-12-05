@@ -23,6 +23,11 @@ import VoixfulSpeech
 /// result type as the streaming `NemotronStreamingEngine`).
 public protocol FullContextEngine: Actor {
     init(modelURL: URL, piecesURL: URL) async throws
+    /// Must tolerate overlapping calls on one instance: the live transcriber
+    /// and resident models issue a new pass while a cancelled one is still
+    /// draining. Engines run the body under a `SerialGate` (`withLock`), which
+    /// serializes passes FIFO and makes a cancelled pass throw
+    /// `CancellationError` before touching any shared state.
     func transcribe(audio: [Float]) async throws -> Transcript
 
     /// Kick off background loads of the inference functions a session will

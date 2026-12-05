@@ -192,7 +192,19 @@ public actor CohereTranscribeEngine {
         return max(1, min(l, tEnc))
     }
 
+    /// One transcription at a time (see SerialGate's engine rule). The decoder
+    /// K/V caches are call-local and `extract` is stateless, but the lazy
+    /// `loaded`/`pending` function tables are shared across suspension points:
+    /// an overlapping pass would double-load a function or run the same
+    /// `InferenceFunction` concurrently, and a superseded pass would still pay
+    /// a full mel + encode in front of the final. The gate rules that out.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         await melExtractor.reset()
         let t0 = CFAbsoluteTimeGetCurrent()
 
@@ -223,6 +235,7 @@ public actor CohereTranscribeEngine {
         let tMel = CFAbsoluteTimeGetCurrent()
 
         // Encode once.
+        try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
             inputs: ["input_features": melND, "length": lenND],
             states: InferenceFunction.MutableViews()
@@ -246,6 +259,9 @@ public actor CohereTranscribeEngine {
             enc = padded
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
+        // A superseded pass (cancelled while encoding) stops here instead of
+        // decoding and holding the gate in front of the pass that replaced it.
+        try Task.checkCancellation()
 
         let emitted: [Int32]
         let hasProject = available.contains("project_cross_kv")
