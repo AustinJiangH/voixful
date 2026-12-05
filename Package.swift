@@ -13,6 +13,8 @@ let package = Package(
     products: [
         // Brand core — the model-agnostic public contract.
         .library(name: "VoixfulSpeech", targets: ["VoixfulSpeech"]),
+        // Text-to-speech core — the model-agnostic `Synthesizing` contract.
+        .library(name: "VoixfulSynthesis", targets: ["VoixfulSynthesis"]),
         // Model-agnostic live terminal UI (mic session) — shared by every backend's CLI.
         .library(name: "VoixfulTUI", targets: ["VoixfulTUI"]),
         // Per-model backends — each a `Transcribing` conformer behind the façade.
@@ -25,6 +27,8 @@ let package = Package(
         .library(name: "VoixfulWhisper", targets: ["VoixfulWhisper"]),
         .library(name: "VoixfulQwen3ASR", targets: ["VoixfulQwen3ASR"]),
         .library(name: "VoixfulGraniteSpeech5", targets: ["VoixfulGraniteSpeech5"]),
+        // Text-to-speech backends — each a `Synthesizing` conformer.
+        .library(name: "VoixfulZonos3", targets: ["VoixfulZonos3"]),
         // Shared full-context (batch) transcriber lifecycle (Parakeet + Cohere).
         .library(name: "VoixfulFullContext", targets: ["VoixfulFullContext"]),
         // Umbrella: imports every backend; holds the BackendRegistry table + the
@@ -44,6 +48,12 @@ let package = Package(
         // MARK: Brand core (no model dependency)
         .target(
             name: "VoixfulSpeech",
+            dependencies: []
+        ),
+
+        // MARK: Text-to-speech core (no model dependency)
+        .target(
+            name: "VoixfulSynthesis",
             dependencies: []
         ),
 
@@ -98,6 +108,12 @@ let package = Package(
             dependencies: ["VoixfulSpeech", "VoixfulEngine", "VoixfulFullContext"]
         ),
 
+        // MARK: Text-to-speech backends (each: synthesis core façade + the engine)
+        .target(
+            name: "VoixfulZonos3",
+            dependencies: ["VoixfulSynthesis", "VoixfulEngine"]
+        ),
+
         // MARK: Umbrella — every backend + the registry table + ResidentModel.load
         .target(
             name: "VoixfulKit",
@@ -114,6 +130,8 @@ let package = Package(
                 "VoixfulWhisper",
                 "VoixfulQwen3ASR",
                 "VoixfulGraniteSpeech5",
+                "VoixfulSynthesis",
+                "VoixfulZonos3",
             ]
         ),
 
@@ -122,6 +140,8 @@ let package = Package(
             name: "VoixfulCLI",
             dependencies: [
                 "VoixfulSpeech",
+                "VoixfulSynthesis",
+                "VoixfulZonos3",
                 "VoixfulTUI",
                 "VoixfulKit",
                 "VoixfulNemotronStreaming",
@@ -151,6 +171,7 @@ let package = Package(
             // `ModelRegistry.bundled`. Copied verbatim so it stays human-editable.
             resources: [
                 .copy("Resources/models.json"),
+                .copy("Resources/tts-models.json"),
             ]
             // NOTE: we intentionally do NOT pass `-Xcc -DACCELERATE_NEW_LAPACK=1`
             // via `.unsafeFlags` here. SwiftPM forbids resolving a package by
@@ -162,7 +183,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VoixfulEngineTests",
-            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulSpeech", "VoixfulKit"]
+            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulSpeech", "VoixfulKit", "VoixfulSynthesis", "VoixfulZonos3"]
         ),
     ]
 )
