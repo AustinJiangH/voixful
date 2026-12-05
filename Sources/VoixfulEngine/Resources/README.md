@@ -82,7 +82,8 @@ canary (~4 s) → 2.
 Canary and Granite TurboCTC were measured on their release-toolchain builds
 (coreai-core 1.0.0b3; Canary's fp16-KV build is larger than the earlier beta
 build). Every other entry is still the beta build's size, which the release
-rebuilds match to within ~10 MB. Cohere and both Qwen3-ASR sizes are measured
-locally only (not published; Qwen3-ASR 2026-12 builds, coreai-core 1.0.0). `wer`
+rebuilds match to within ~10 MB. Cohere's size is measured locally only (not
+published); the Qwen3-ASR, Granite Speech 5.0 and Nemotron 3.5 sizes are of the
+published 2026-12 builds (coreai-core 1.0.0). `wer`
 values are Open ASR Leaderboard means; the Whisper figures are the published
 English WERs for each checkpoint.

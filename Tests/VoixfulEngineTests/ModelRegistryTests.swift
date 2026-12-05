@@ -14,8 +14,7 @@ final class ModelRegistryTests: XCTestCase {
         // turboctc, cohere, canary, granite5) + Nemotron 3.5 ASR (multilingual,
         // nemotron backend) + Parakeet v2/v3 + six Whisper variants (base,
         // base.en, small, large-v3-turbo, medium, large-v3) + Qwen3-ASR 0.6B/1.7B.
-        // Cohere, Nemotron 3.5, both Qwen3-ASR entries and Granite Speech 5.0 are
-        // included but excluded from downloads (gated / not yet published).
+        // Only Cohere is excluded from downloads (gated upstream).
         XCTAssertEqual(registry.models.count, 17)
     }
 

@@ -133,11 +133,11 @@
       "shortDescription": "Streaming dictation in 30+ languages; pick a locale or auto-detect.",
       "wer": null,
       "license": "LicenseRef-OpenMDW-1.1",
-      "excludeFromDownloads": true,
-      "notes": "Not on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3); upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), worse on English than nemotron-speech-streaming-en-0.6b, so use it for non-English. languages = the 32 transcription-ready + broad-coverage locales (8 adaptation-ready omitted). Asset is palette4 on the conformer feed-forward Linears only (--palette-scope ff): whole-encoder palette4 breaks non-English output. Not yet published; convert locally (convert/nemotron-streaming).",
+      "excludeFromDownloads": false,
+      "notes": "Not on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3); upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), worse on English than nemotron-speech-streaming-en-0.6b, so use it for non-English. languages = the 32 transcription-ready + broad-coverage locales (8 adaptation-ready omitted). Asset is palette4 on the conformer feed-forward Linears only (--palette-scope ff): whole-encoder palette4 breaks non-English output. Published on Hugging Face with its optional transducer sidecars; rebuild with convert/nemotron-streaming.",
       "download": {
         "source": "huggingface",
-        "repo": "",
+        "repo": "AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b",
         "revision": "main",
         "assetName": "nemotron-3.5-asr-streaming-0.6b-palette4.aimodel"
       }
@@ -1025,14 +1025,14 @@
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
       "speed": 3,
-      "shortDescription": "Smallest Qwen3-ASR; best accuracy/efficiency of the family, multilingual. Converted + validated locally; not yet published for download.",
+      "shortDescription": "Smallest Qwen3-ASR; best accuracy/efficiency of the family, multilingual.",
       "wer": null,
       "license": "Apache-2.0",
-      "excludeFromDownloads": true,
-      "notes": "Converted via convert/qwen3-asr and validated on-device on M5 Pro (palette4 audio encoder + palette6 decoder — 4-bit collapses the decoder; the exporter self-check and the Swift runtime both reproduce the reference transcript exactly). convertedSizeMB is measured (du -sm of the 2026-12 reconvert). speed 3 is measured: warm pass ~1.6 s on the 5.5 s clip (encode 0.36 s CPU + prefill 0.09 s + ~49 ms/token ANE decode) — just over the ≤1.5 s bucket, so 3, not the earlier provisional 5. Excluded from downloads because the .aimodel is only built locally, not yet published to Hugging Face (import the local asset to run it, as with Cohere). wer is null because the 0.6B variant is not yet on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3) like nemotron-3.5. Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
+      "excludeFromDownloads": false,
+      "notes": "Converted via convert/qwen3-asr and validated on-device on M5 Pro (palette4 audio encoder + palette6 decoder — 4-bit collapses the decoder; the exporter self-check and the Swift runtime both reproduce the reference transcript exactly). convertedSizeMB is measured (du -sm of the 2026-12 reconvert). speed 3 is measured: warm pass ~1.6 s on the 5.5 s clip (encode 0.36 s CPU + prefill 0.09 s + ~49 ms/token ANE decode) — just over the ≤1.5 s bucket, so 3, not the earlier provisional 5. Published on Hugging Face. wer is null because the 0.6B variant is not yet on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3) like nemotron-3.5. Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
       "download": {
         "source": "huggingface",
-        "repo": "",
+        "repo": "AustinJiangH/voixful-qwen3-asr-0.6b",
         "revision": "main",
         "assetName": "qwen3-asr-0.6b-palette4.aimodel"
       }
@@ -1069,14 +1069,14 @@
       "singlePassWindowSeconds": 30,
       "accuracy": 7,
       "speed": 3,
-      "shortDescription": "Multilingual SALM (52 languages); competitive with top commercial APIs. Converted + validated locally; not yet published for download.",
+      "shortDescription": "Multilingual SALM (52 languages); competitive with top commercial APIs.",
       "wer": 5.76,
       "license": "Apache-2.0",
-      "excludeFromDownloads": true,
-      "notes": "Converted via convert/qwen3-asr (--model Qwen/Qwen3-ASR-1.7B) and validated on-device on M5 Pro: palette4 audio encoder + palette6 decoder (the 1.7B decoder collapses at 4-bit too, same as the 0.6B); transcribes the fixture exactly. convertedSizeMB is measured (du -sm of the local qwen3-asr-1.7b-palette4.aimodel). speed 3 is measured: warm pass ~2.3–2.5 s on the 5.5 s clip (encode 0.42 s CPU + prefill 0.21 s + ~75 ms/token ANE decode) → the ≤3.0 s bucket. wer 5.76 is the reported Open ASR Leaderboard multilingual average (accuracy 7 is derived from it). Excluded from downloads because the .aimodel is only built locally, not yet published to Hugging Face (import the local asset to run it, as with Cohere). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
+      "excludeFromDownloads": false,
+      "notes": "Converted via convert/qwen3-asr (--model Qwen/Qwen3-ASR-1.7B) and validated on-device on M5 Pro: palette4 audio encoder + palette6 decoder (the 1.7B decoder collapses at 4-bit too, same as the 0.6B); transcribes the fixture exactly. convertedSizeMB is measured (du -sm of the local qwen3-asr-1.7b-palette4.aimodel). speed 3 is measured: warm pass ~2.3–2.5 s on the 5.5 s clip (encode 0.42 s CPU + prefill 0.21 s + ~75 ms/token ANE decode) → the ≤3.0 s bucket. wer 5.76 is the reported Open ASR Leaderboard multilingual average (accuracy 7 is derived from it). Published on Hugging Face. Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
       "download": {
         "source": "huggingface",
-        "repo": "",
+        "repo": "AustinJiangH/voixful-qwen3-asr-1.7b",
         "revision": "main",
         "assetName": "qwen3-asr-1.7b-palette4.aimodel"
       }
@@ -1104,11 +1104,11 @@
       "shortDescription": "Punctuated, capitalized multilingual ASR (en/fr/de/es/pt/ja) with auto language detection. Prefer for files.",
       "wer": 5.06,
       "license": "Apache-2.0",
-      "excludeFromDownloads": true,
-      "notes": "Converted and validated on-device locally (convert/granite-speech-5: palette4 encoder + palette6 LLM; lm_head stays fp16 because 100353 rows don't fit the palette group size). Not yet published, so excluded from downloads (import the locally-converted asset). speed 5 is from the measured warm pass on M5 Pro for the 5.5 s fixture: encode 0.12 s + prefill 0.14 s + 19 AR steps x 63 ms = ~1.47 s (ANE for both encoder and LLM); longer transcripts scale with token count. wer 5.06 is the Open ASR Leaderboard mean reported on the model card (Oct 2026).",
+      "excludeFromDownloads": false,
+      "notes": "Converted and validated on-device locally (convert/granite-speech-5: palette4 encoder + palette6 LLM; lm_head stays fp16 because 100353 rows don't fit the palette group size). Published on Hugging Face. speed 5 is from the measured warm pass on M5 Pro for the 5.5 s fixture: encode 0.12 s + prefill 0.14 s + 19 AR steps x 63 ms = ~1.47 s (ANE for both encoder and LLM); longer transcripts scale with token count. wer 5.06 is the Open ASR Leaderboard mean reported on the model card (Oct 2026).",
       "download": {
         "source": "huggingface",
-        "repo": "",
+        "repo": "AustinJiangH/voixful-granite-speech-5.0-2b",
         "revision": "main",
         "assetName": "granite-speech-5.0-2b-palette4.aimodel"
       }
