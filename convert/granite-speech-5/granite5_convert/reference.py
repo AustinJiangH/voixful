@@ -16,6 +16,8 @@ import time
 import soundfile as sf
 import torch
 
+from .models import MAX_NEW_TOKENS
+
 MODEL_ID = "ibm-granite/granite-speech-5.0-2b"
 # Model card "ASR (with punctuation)" prompt. Language is auto-detected; the card
 # also documents a language-ID variant and translate prompts (see README).
@@ -45,7 +47,7 @@ def load_wav(path: str) -> torch.Tensor:
 
 
 def transcribe(model, processor, wav: torch.Tensor, instruction: str = TRANSCRIBE_PROMPT,
-               max_new_tokens: int = 400) -> tuple[str, list[int]]:
+               max_new_tokens: int = MAX_NEW_TOKENS) -> tuple[str, list[int]]:
     prompt = chat_prompt(processor, instruction)
     inputs = processor(prompt, wav.unsqueeze(0), return_tensors="pt")
     with torch.no_grad():

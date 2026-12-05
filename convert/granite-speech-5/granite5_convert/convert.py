@@ -28,6 +28,7 @@ import torch
 from .models import (
     BLOCK,
     KV_CACHE_DTYPE_STR,
+    MAX_NEW_TOKENS,
     MAX_SEQ,
     SAMPLES_PER_FRAME,
     Granite5EncoderForCoreAI,
@@ -228,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         "model_id": MODEL_ID,
         "eos_id": EOS,
         "max_seq": MAX_SEQ,
+        "max_new_tokens": MAX_NEW_TOKENS,
         "embed_n": EMBED_N,
         "hidden": hidden,
         "num_layers": cfg.num_hidden_layers,

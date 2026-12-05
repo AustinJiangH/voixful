@@ -27,8 +27,14 @@ final class Granite5Tests: XCTestCase {
         XCTAssertEqual(Granite5Engine.audioRows(encFrames: 1800), 360)
     }
 
-    func testSinglePassWindowMatchesLargestWindow() {
-        // 1800 encoder frames × 320 samples = 36 s.
-        XCTAssertEqual(ModelBackend.granite5.singlePassWindowSeconds, Double(1800 * 320) / 16_000)
+    func testSinglePassWindowMatchesLargestWindow() throws {
+        // The registry hint must agree with what the engine actually accepts in
+        // one pass: the largest window minus the stft reflect tail (35.984 s),
+        // to within one 10 ms hop of rounding.
+        let engineMax = Double(Granite5Engine.defaultLargestWindowSamples - Granite5Engine.reflectTail) / 16_000
+        let hint = try XCTUnwrap(ModelBackend.granite5.singlePassWindowSeconds)
+        XCTAssertEqual(hint, engineMax, accuracy: Double(Granite5Engine.hop) / 16_000 * 2)
+        // And the largest window really is the converter's 1800-frame one.
+        XCTAssertEqual(Granite5Engine.encoderFrames(samples: Granite5Engine.defaultLargestWindowSamples), 1800)
     }
 }

@@ -54,12 +54,19 @@ public actor Granite5Engine {
     static let reflectTail = 256
     static let hop = 160
 
-    /// Decode cap per pass (the loop also stops at EOS or maxSeq).
-    private static let maxDecodeTokens = 360
+    /// Decode cap per pass (the loop also stops at EOS or maxSeq). Read from
+    /// granite5.json `max_new_tokens` (the same constant the converter's parity
+    /// check uses); assets that predate the key get the converter's default.
+    static let defaultMaxDecodeTokens = 360
+    private let maxDecodeTokens: Int
+
+    /// Samples in the standard converter's largest window (1800 encoder frames
+    /// × 320 samples = 36 s); the fallback when granite5.json lists none.
+    static let defaultLargestWindowSamples = 1800 * 320
 
     /// Largest single-pass audio: the biggest window minus the reflect tail.
     public nonisolated var maxAudioSamples: Int {
-        (windows.last?.samples ?? 576_000) - Self.reflectTail
+        (windows.last?.samples ?? Self.defaultLargestWindowSamples) - Self.reflectTail
     }
 
     private var kCache: NDArray
@@ -90,6 +97,7 @@ public actor Granite5Engine {
         }
         self.eosId = Int32(eos)
         self.maxSeq = maxSeq
+        self.maxDecodeTokens = (m["max_new_tokens"] as? Int) ?? Self.defaultMaxDecodeTokens
         self.embedN = embedN
         self.hidden = hidden
         self.numLayers = numLayers
@@ -271,7 +279,12 @@ public actor Granite5Engine {
         let window = windows.first(where: { audio.count + tail <= $0.samples })
             ?? windows[windows.count - 1]
         let used = min(audio.count, window.samples - tail)
-        guard used > 1 else {
+        // A clip too short to yield one projector row (< ~0.1 s, e.g. a tiny
+        // LongForm tail) would give the LLM a prompt with no audio at all, and it
+        // may then invent text. Return empty instead.
+        let rows = min(Self.audioRows(encFrames: Self.encoderFrames(samples: used)),
+                       window.audioRows)
+        guard used > 1, rows > 0 else {
             return Transcript(text: "", segments: [], language: nil)
         }
 
@@ -296,7 +309,6 @@ public actor Granite5Engine {
         guard let audioEmbeds = encOut.remove("audio_embeds")?.ndArray else {
             throw ASRError.missingOutput("audio_embeds")
         }
-        let rows = min(Self.audioRows(encFrames: Self.encoderFrames(samples: used)), window.audioRows)
         let tEnc = CFAbsoluteTimeGetCurrent()
 
         let preE = try await embedIDs(asrPre)
@@ -304,7 +316,7 @@ public actor Granite5Engine {
         let ids = try await decode(
             prefillName: window.prefillName, bucket: window.prefillBucket,
             segments: [.host(preE), .device(audioEmbeds, rows: rows), .host(postE)],
-            maxNew: Self.maxDecodeTokens)
+            maxNew: maxDecodeTokens)
         let tDec = CFAbsoluteTimeGetCurrent()
         let text = detokenizer.decode(ids)
 
@@ -427,10 +439,14 @@ public actor Granite5Engine {
                 let tail = Array(ids.suffix(repeatWindow))
                 for period in 1...3
                 where (period..<repeatWindow).allSatisfy({ tail[$0] == tail[$0 - period] }) {
-                    return ids
+                    // Keep one copy of the cycle; drop the looping repeats.
+                    return Array(ids.dropLast(repeatWindow - period))
                 }
             }
             ids.append(tok)
+            // Cap reached: this token is the last one kept, so don't run a step
+            // whose output would be discarded.
+            if ids.count == maxNew { break }
             tokND.setInt32(at: 0, to: tok)
             posND.setInt32(at: 0, to: Int32(pos))
             var st = InferenceFunction.MutableViews()

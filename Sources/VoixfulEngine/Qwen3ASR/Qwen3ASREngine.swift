@@ -518,7 +518,8 @@ public actor Qwen3ASREngine {
                 let tail = Array(ids.suffix(repeatWindow))
                 for period in 1...3 {
                     if (period..<repeatWindow).allSatisfy({ tail[$0] == tail[$0 - period] }) {
-                        return ids
+                        // Keep one copy of the cycle; drop the looping repeats.
+                        return Array(ids.dropLast(repeatWindow - period))
                     }
                 }
             }

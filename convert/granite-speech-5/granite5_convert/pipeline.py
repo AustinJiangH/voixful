@@ -10,6 +10,7 @@ from __future__ import annotations
 import torch
 
 from .models import (
+    MAX_NEW_TOKENS,
     MAX_SEQ,
     N_FFT,
     SAMPLES_PER_FRAME,
@@ -62,7 +63,7 @@ def padded_audio(wav: torch.Tensor, frames: int) -> tuple[torch.Tensor, int]:
     return buf, S
 
 
-def generate(prefill, step, embeds, prompt_len, bucket, hidden, max_new=400) -> list[int]:
+def generate(prefill, step, embeds, prompt_len, bucket, hidden, max_new=MAX_NEW_TOKENS) -> list[int]:
     padded = torch.zeros(1, bucket, hidden)
     padded[:, :prompt_len] = embeds
     with torch.no_grad():
@@ -104,7 +105,7 @@ class TorchPipeline:
         rows = audio_tokens(enc_frames_for_samples(S))
         return emb[:, :rows], w
 
-    def transcribe_ids(self, wav: torch.Tensor, max_new: int = 400) -> list[int]:
+    def transcribe_ids(self, wav: torch.Tensor, max_new: int = MAX_NEW_TOKENS) -> list[int]:
         audio, w = self.audio_embeds(wav)
         with torch.no_grad():
             pe = self.embed(torch.tensor([self.pre_ids], dtype=torch.int32))
