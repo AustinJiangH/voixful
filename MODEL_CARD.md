@@ -88,3 +88,15 @@ See the repo's `convert/README.md` and the design notes for the full recipe.
   `coreai-opt 0.2.0`); re-verify on newer releases. Assets exported with
   0.4.0-era tooling fail to load from macOS 27 beta 3 on ("Failed to convert to
   versioned IR") and must be re-exported.
+
+## Other Voixful assets: ZONOS3-Mini (text-to-speech)
+
+This card describes the Nemotron asset. Voixful's TTS asset,
+`zonos3-mini-e6m8-fp16-r3.aimodel`, is a separate conversion of
+[`Zyphra/ZONOS3-Mini`](https://huggingface.co/Zyphra/ZONOS3-Mini) (LM) and
+[`Zyphra/ZAC-1`](https://huggingface.co/Zyphra/ZAC-1) (`keep2_plain` decoder), both
+**Apache-2.0** — retain Zyphra's attribution when redistributing. Its LM is fp16 with
+6-bit palettized MoE experts and 8-bit palettized attention/GDN projections (the MoE
+router stays fp32, as upstream); the decoder is fp32. It is hosted at
+`AustinJiangH/voixful-zonos3-mini`; rebuild it with `convert/zonos3-mini` (see its
+README for the measured round-trip results and limitations).

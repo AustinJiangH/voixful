@@ -157,6 +157,55 @@ is a near-mechanical rename — swap `NemotronStreamingTranscriber` for
 protocols, `AnalyzerInput`, `TranscriptionResult`, `ReportingOption`,
 `ResultAttributeOption`. `VoixfulCLI/main.swift` is a full worked example.
 
+## Text-to-speech (ZONOS3-Mini)
+
+Voixful also speaks: a separate, model-agnostic `VoixfulSynthesis` core
+(`Synthesizing`: `voices`, `supportedLocales`, `prewarm()`, streamed
+`synthesize(_:options:)`) with **ZONOS3-Mini** (Zyphra, 0.89 B, Apache-2.0) as the
+first backend (`VoixfulZonos3`). 27 stock voices, ~40 languages, 44.1 kHz audio
+streamed as it is generated.
+
+```sh
+voixful voices --model zonos3-mini-e6m8-fp16-r3.aimodel
+voixful speak "Hello from your Mac." --model zonos3-mini-e6m8-fp16-r3.aimodel --voice Wyatt --output hello.wav
+voixful speak "Guten Morgen! Wie geht es dir?" --model … --language de --seed 7 --rate 0.9   # plays on the default output
+```
+
+```swift
+let tts = try await loadSynthesizer(model: url)          // VoixfulKit; detects the TTS backend
+let options = SynthesisOptions(voice: tts.voice(named: "Imogen"), seed: 1, rate: 1.0)
+for try await chunk in tts.synthesize("Hello there. How are you?", options: options) {
+    player.schedule(chunk.samples)                        // mono Float PCM at tts.sampleRate
+}
+```
+
+`SynthesisOptions` is the same for every backend (voice, locale, seed, temperature,
+a relative `rate`; `Hashable`); ZONOS3-only knobs (sampling details, the raw
+speaking-rate bucket, a per-sentence row bound) are `Zonos3Options` on
+`Zonos3Synthesizer`. On ZONOS3, `rate: 1.0` is the median training speaking rate
+(the middle `speaking_rate` edge, ≈ 15.2 UTF-8 bytes/s), i.e. bucket 15 of 0…29. A locale the model does not speak
+throws `SynthesisError` (`.unsupportedLocale`); `selectVoice(for:)` says which voice
+a request uses. `SynthesisBackend`, `SynthesisError.Code` and friends are structs
+with static constants, so new cases are not source breaks; TTS backends are detected
+by `step_zonos3`, `ModelBackend` is unchanged and `ModelBackend.detect` throws
+`NotATranscriptionModelError` on a TTS asset. The catalog is
+`Resources/tts-models.json` (`SynthesisModelRegistry`), kept out of `models.json`.
+
+Text is spoken one sentence per generation (0.2 s between sentences); every
+generation is length-capped. A sentence the model renders silent is retried with
+other seeds; rejected takes are never played. If every take is silent — or the text
+has no letters or digits, e.g. `"…"` — the stream delivers the audio before it and
+then throws `SynthesisError.noSpeech`; `voixful speak` exits non-zero (no WAV when
+there is no audio at all). Assets converted before the silence classifier was
+bundled are refused at load (re-convert with `convert/zonos3-mini`). **Limitation:** a very short text on its own ("Yes.")
+is often garbled — it is capped to about 2 s, and merged into a neighbouring sentence
+when there is one. Measured on M5 Pro (1359 MB fp16 asset, 6-bit experts, fp32
+router): real-time factor ≈ 0.2–0.3, first speech ≈ 0.25 s warm, ≈1 GB footprint.
+Not in v1: voice cloning, emotion / steering controls, text normalization (numbers
+are read as the model guesses), speech editing. Audio quality has been checked
+by STT round trips and one informal listening pass over eight samples, not a formal evaluation. The asset is published at
+`AustinJiangH/voixful-zonos3-mini`. Details: `convert/zonos3-mini/README.md`.
+
 ## Building & testing
 
 ```sh
@@ -241,6 +290,10 @@ voixful/
 │   ├── VoixfulWhisper/             # WhisperTranscriber : Transcribing
 │   ├── VoixfulQwen3ASR/            # Qwen3ASRTranscriber : Transcribing
 │   ├── VoixfulGraniteSpeech5/      # Granite5Transcriber : Transcribing
+│   ├── VoixfulSynthesis/           # text-to-speech core (Synthesizing, AudioChunk, WAVEncoder)
+│   ├── VoixfulZonos3/              # Zonos3Synthesizer : Synthesizing
+│   ├── VoixfulSynthesis/           # text-to-speech core (Synthesizing, AudioChunk, WAVEncoder)
+│   ├── VoixfulZonos3/              # Zonos3Synthesizer : Synthesizing
 │   ├── VoixfulFullContext/         # LiveFullContextTranscriber (live mic for the above)
 │   └── VoixfulCLI/             # `voixful` executable
 ├── convert/                    # model conversion, one dir per model
@@ -251,6 +304,7 @@ voixful/
 │   ├── canary-qwen/            # SALM (Conformer + Qwen3) pipeline
 │   ├── granite-speech-5/       # SALM (Conformer + Q-Former + Granite LLM) pipeline
 │   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline (0.6B + 1.7B)
+│   ├── zonos3-mini/            # TTS: GDN/attention LM + ZAC-1 decoder pipeline
 │   └── whisper/                # attention encoder-decoder pipeline (fixed 30 s)
 ├── Tests/ · scripts/ · fixtures/
 ```
