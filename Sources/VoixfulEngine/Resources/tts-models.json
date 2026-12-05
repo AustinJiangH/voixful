@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "id": "zonos3-mini",
+      "displayName": "ZONOS3-Mini",
+      "backend": "zonos3",
+      "architecture": "11-layer Gated-DeltaNet/attention LM with Full AttnRes + 64-expert latent MoE, 10 delayed codebooks at 15 Hz; ZAC-1 keep2_plain causal iSTFT decoder",
+      "upstreamRepo": "Zyphra/ZONOS3-Mini",
+      "languages": ["en", "fr", "de", "es", "it", "pt", "ja", "zh", "ko", "ar", "bn", "bg", "cs", "da", "nl", "fi", "ka", "el", "gu", "he", "hi", "hu", "id", "kn", "ms", "ml", "mr", "no", "or", "pl", "pa", "ro", "ru", "sk", "sv", "tl", "ta", "te", "th", "tr", "uk", "ur", "vi"],
+      "params": "0.89B",
+      "convertedSizeMB": 1358,
+      "sampleRate": 44100,
+      "voices": 27,
+      "streaming": true,
+      "shortDescription": "Multilingual on-device TTS with 27 stock voices, streamed 44.1 kHz audio.",
+      "license": "Apache-2.0",
+      "excludeFromDownloads": true,
+      "notes": "Local conversion only (convert/zonos3-mini); no hosted asset yet. Voice cloning, emotion/steering controls, speech editing and text normalization are not in v1.",
+      "download": {
+        "source": "huggingface",
+        "repo": "",
+        "revision": "",
+        "assetName": "zonos3-mini-e6m8-fp16.aimodel"
+      }
+    }
+  ]
+}
