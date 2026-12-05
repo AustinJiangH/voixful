@@ -1,89 +1,83 @@
-// Phase F — 128-dim one-hot language ID construction.
+// 128-dim language-prompt one-hot for the multilingual Nemotron 3.5 ASR checkpoint
+// (`nvidia/nemotron-3.5-asr-streaming-0.6b`).
 //
-// The cache-aware FastConformer encoder takes a 128-dim language one-hot as
-// its second input (`lang_id` per `convert/nemotron-streaming/nemotron_convert/convert.py`).
-// The published checkpoint allocates 128 slots for
-// language conditioning — that's the prompt-kernel dimensionality, not a
-// per-language count. 40 of those slots are populated with the supported
-// locales (Types.swift Language enum); the remaining 88 are
-// unused capacity reserved for future locales.
+// NeMo's `EncDecRNNTBPEModelWithPrompt` broadcasts a 128-dim one-hot "prompt"
+// over time, concatenates it with the 1024-dim encoder output and projects the
+// result back to 1024 with `prompt_kernel` (an MLP) before the RNN-T joint. The
+// converted asset bakes that fusion into its `encode*` functions, which then take
+// the one-hot as a `lang_id` input of shape `[128]` (see
+// convert/nemotron-streaming/nemotron_convert/models.py).
 //
-// `LangID` is intentionally stateless: there is one canonical mapping from
-// `Language` to slot index (the enumeration order of `Language.allCases`),
-// and `oneHot(_:)` is a pure function. No actor, no init, no per-instance
-// state — just a value type and a static method.
+// The slot index is NOT the `Language` declaration order: it is the checkpoint's
+// own `model_defaults.prompt_dictionary` (read from the .nemo config; the HF
+// `processor_config.json` carries the same table). Slot 101 is `auto` — the model
+// detects the language itself and emits a `<xx-XX>` tag after the terminal
+// punctuation. 128 is the prompt-kernel width; unused slots are reserved.
+//
+// The English-only checkpoint has no prompt input, so none of this applies to
+// it — the engine only feeds `lang_id` to assets whose encoder declares it.
 
 import CoreAI
 import Foundation
 
 /// Stateless namespace for building the 128-dim language one-hot vector the
-/// encoder's prompt-kernel consumes.
+/// multilingual encoder's prompt kernel consumes.
 public struct LangID: Sendable {
 
-    /// Prompt-kernel input dimensionality. Hardcoded to 128;
-    /// this is the published checkpoint's value and NOT a knob.
+    /// Prompt-kernel input dimensionality (`num_prompts` in the checkpoint).
     public static let dim: Int = 128
 
-    /// Build the 128-dim one-hot `NDArray` for `language`, suitable for passing
-    /// as the `lang_id` input to `EncoderSession.forward(mel:langId:)`.
-    ///
-    /// The returned NDArray has shape `[128]` and `.float32` dtype, with
-    /// exactly one slot set to 1.0 and the rest zero. The hot slot index is
-    /// `Language.allCases.firstIndex(of: language)` — i.e., the declaration
-    /// order in `Language` is the canonical mapping from locale → prompt-kernel
-    /// slot.
-    ///
-    /// VERIFY: confirm 128-dim one-hot encoding matches NeMo's prompt-kernel
-    /// input expectation (open question). The unknowns are:
-    ///   1. Does the model want `[128]` or `[1, 128]` (broadcast over batch)?
-    ///      EncoderSession.forward passes whatever this returns directly to
-    ///      `inputs: ["lang_id": langId]`; the encoder graph was exported with
-    ///      `example_lang` of a specific shape (see
-    ///      convert/nemotron-streaming/nemotron_convert/convert.py).
-    ///      If the exported graph wants `[1, 128]`, change the shape literal
-    ///      below and the matching `example_lang` in convert.py together.
-    ///   2. Is the canonical lang→slot mapping the `Language` declaration order
-    ///      (what we use here), or is there a published NeMo lookup table that
-    ///      assigns slot indices independently of any Swift-side enum order?
-    ///      Phase 1's `.nemo` config inspection is the
-    ///      source of truth; if NeMo's table differs, write a mapping function
-    ///      that takes `Language` → `Int` instead of relying on
-    ///      `allCases.firstIndex(of:)`, and keep this method's body symmetric
-    ///      with `verify_parity.py:_lang_id_one_hot` in convert/.
-    ///   3. The 13 broad-coverage and 8 adaptation-ready locales
-    ///      may share slots with their nearest transcription-ready locale
-    ///      (e.g., nb-NO might use the same slot as nn-NO) rather than each
-    ///      having its own; if so, this function needs a coalescing table.
-    ///      Phase 1 task.
-    ///
-    /// - Parameter language: The locale to encode.
-    /// - Returns: A `[128]` `.float32` `NDArray` with the corresponding slot set to 1.0.
+    /// Prompt slot for automatic language detection (`prompt_dictionary["auto"]`,
+    /// also the checkpoint's `default_prompt_id`).
+    public static let autoSlot: Int = 101
+
+    /// `Language` -> prompt slot, copied from the checkpoint's
+    /// `model_defaults.prompt_dictionary` (verified against the .nemo config of
+    /// nvidia/nemotron-3.5-asr-streaming-0.6b). Assets may override this with the
+    /// `prompt_dictionary` in their bundled `nemotron.json`.
+    public static let defaultSlots: [Language: Int] = [
+        .enUS: 0, .enGB: 1, .esES: 2, .esUS: 3, .zhCN: 4, .hiIN: 6, .arAR: 7,
+        .frFR: 8, .deDE: 9, .jaJP: 10, .ruRU: 11, .ptBR: 12, .ptPT: 13, .koKR: 14,
+        .itIT: 15, .nlNL: 16, .plPL: 17, .trTR: 18, .ukUA: 19, .roRO: 20, .elGR: 21,
+        .csCZ: 22, .huHU: 23, .svSE: 24, .daDK: 25, .fiFI: 26, .skSK: 28, .hrHR: 29,
+        .bgBG: 30, .ltLT: 31, .thTH: 32, .viVN: 33, .etEE: 60, .lvLV: 61, .slSI: 62,
+        .heIL: 64, .frCA: 100, .mtMT: 102, .nbNO: 103, .nnNO: 104,
+    ]
+
+    /// The prompt slot for `language` in the checkpoint's prompt dictionary.
+    public static func slot(for language: Language) -> Int {
+        // Every `Language` case is in the table (asserted by LanguageTests).
+        defaultSlots[language] ?? 0
+    }
+
+    /// Build the `[128]` `.float32` one-hot for `language`.
     public static func oneHot(_ language: Language) -> NDArray {
-        // The slot index for `language` is its position in Language.allCases.
-        // Force-unwrap is safe: `language` is an enum case of `Language`, so
-        // `firstIndex(of:)` is guaranteed non-nil.
-        // VERIFY: see VERIFY (2) above re: NeMo's canonical lang→slot mapping.
-        let slot = Language.allCases.firstIndex(of: language)!
+        oneHot(slot: slot(for: language))
+    }
 
-        // Allocate the one-hot NDArray. Shape `[dim]` = `[128]` per the
-        // model's prompt-kernel input expectation.
-        //
-        // VERIFY: Core AI API surface — `NDArray(shape:scalarType:)` initializer
-        // and `.float32` scalar-type spelling. Same
-        // accessor pattern as EncoderSession/PredictionSession. `var` (not
-        // `let`) because we mutate via `mutableView()` below — same convention
-        // as EncoderSession's cache buffers at EncoderSession.swift:34-52.
+    /// Build the `[128]` `.float32` one-hot with `slot` set to 1.0.
+    public static func oneHot(slot: Int) -> NDArray {
+        precondition(slot >= 0 && slot < dim, "prompt slot \(slot) out of range 0..<\(dim)")
         var array = NDArray(shape: [dim], scalarType: .float32)
-
-        // Write the one-hot pattern: zeros everywhere, 1.0 at `slot`. Uses
-        // the `zeroFloat32` / `setFloat32(at:to:)` helpers from
-        // NDArrayHelpers.swift (resolves the Phase-D VERIFY on the scalar
-        // accessor API). The two-step pattern (zero then set) is intentional:
-        // NDArray's initial contents are unspecified, so a fresh allocation
-        // must be explicitly zeroed before single-slot writes.
+        // NDArray contents are unspecified on allocation: zero, then set.
         array.zeroFloat32()
         array.setFloat32(at: slot, to: 1.0)
-
         return array
+    }
+}
+
+extension Language {
+    /// BCP-47 tags that request automatic language detection on the
+    /// multilingual Nemotron 3.5 asset (`auto` is NeMo's own key; `und` /
+    /// `mul` are the standard "undetermined" / "multiple" codes).
+    public static let autoDetectTags: Set<String> = ["auto", "und", "mul"]
+
+    /// Parse a locale tag into the language to condition on plus whether auto
+    /// detection was requested. Auto falls back to `.enUS` for assets without a
+    /// language prompt (the English-only checkpoint). `nil` = unsupported tag.
+    public static func resolve(bcp47 tag: String) -> (language: Language, autoDetect: Bool)? {
+        if autoDetectTags.contains(tag) { return (.enUS, true) }
+        guard let language = Language(rawValue: tag) else { return nil }
+        return (language, false)
     }
 }

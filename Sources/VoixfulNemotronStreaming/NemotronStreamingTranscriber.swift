@@ -52,6 +52,9 @@ public actor NemotronStreamingTranscriber: Transcribing {
     private nonisolated let continuation: AsyncThrowingStream<TranscriptionResult, Error>.Continuation
     private let modelURL: URL
     private let language: Language
+    /// Locale tag was `auto`/`und`/`mul`: the multilingual (Nemotron 3.5) asset
+    /// auto-detects the language; the English asset ignores it.
+    private let autoDetect: Bool
     private let chunkSize: ChunkSize
     private let mode: ProcessingMode
     private let debug: Bool
@@ -105,7 +108,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         debug: Bool = false
     ) throws {
         let tag = locale.identifier(.bcp47)
-        guard let language = Language(rawValue: tag) else {
+        guard let resolved = Language.resolve(bcp47: tag) else {
             throw VoixfulError.unsupportedLocale(tag)
         }
         guard let chunkSize = ChunkSize(rawValue: "\(chunkSizeMS)ms") else {
@@ -115,7 +118,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         }
 
         self.modelURL = modelURL
-        self.language = language
+        self.language = resolved.language; self.autoDetect = resolved.autoDetect
         self.locale = locale
         self.chunkSize = chunkSize
         self.mode = mode
@@ -143,7 +146,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         debug: Bool = false
     ) throws {
         let tag = locale.identifier(.bcp47)
-        guard let language = Language(rawValue: tag) else {
+        guard let resolved = Language.resolve(bcp47: tag) else {
             throw VoixfulError.unsupportedLocale(tag)
         }
         guard let chunkSize = ChunkSize(rawValue: "\(chunkSizeMS)ms") else {
@@ -153,7 +156,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
         }
 
         self.modelURL = URL(fileURLWithPath: "/dev/null")   // unused: engine is loaded
-        self.language = language
+        self.language = resolved.language; self.autoDetect = resolved.autoDetect
         self.locale = locale
         self.chunkSize = chunkSize
         self.mode = mode
@@ -184,7 +187,8 @@ public actor NemotronStreamingTranscriber: Transcribing {
             let engine = try await NemotronStreamingEngine(
                 modelURL: modelURL,
                 language: language,
-                chunkSize: chunkSize
+                chunkSize: chunkSize,
+                autoDetectLanguage: autoDetect
             )
             // Streaming mode feeds incrementally, so the engine must be reset +
             // SOS-warmed up front. Batch mode lets transcribe() reset per call.
@@ -216,7 +220,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
             guard utterance.count - lastVolatileCount >= Self.volatileStrideSamples else { return }
             lastVolatileCount = utterance.count
             if let transcript = try? await engine.transcribe(audio: utterance) {
-                continuation.yield(makeResult(text: transcript.text, isFinal: false))
+                continuation.yield(makeResult(text: transcript.text, language: transcript.language, isFinal: false))
             }
 
         case .streaming:
@@ -255,7 +259,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
                 transcript = try await engine.finish()
             }
             if debug { logDebug("finalize text='\(transcript.text)'") }
-            continuation.yield(makeResult(text: transcript.text, isFinal: true))
+            continuation.yield(makeResult(text: transcript.text, language: transcript.language, isFinal: true))
             continuation.finish()
         } catch {
             let wrapped = VoixfulError.engine("finalize failed: \(error)")
@@ -271,7 +275,12 @@ public actor NemotronStreamingTranscriber: Transcribing {
 
     // MARK: - Result construction
 
-    private func makeResult(text rawText: String, isFinal: Bool) -> TranscriptionResult {
+    private func makeResult(
+        text rawText: String, language transcriptLanguage: String? = nil, isFinal: Bool
+    ) -> TranscriptionResult {
+        // Only auto mode reports a detected language; "auto" means the model
+        // emitted no tag (so nothing was detected).
+        let detected = autoDetect && transcriptLanguage != "auto" ? transcriptLanguage : nil
         let start = utteranceStart ?? 0
         let duration = Double(samplesSeen) / 16_000.0
 
@@ -286,7 +295,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
             start: CMTime(seconds: start, preferredTimescale: 1_000),
             duration: CMTime(seconds: duration, preferredTimescale: 1_000)
         )
-        return TranscriptionResult(text: text, range: range, isFinal: isFinal)
+        return TranscriptionResult(text: text, range: range, isFinal: isFinal, detectedLanguage: detected)
     }
 
     // MARK: - Debug

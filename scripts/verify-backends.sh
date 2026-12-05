@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify the voixful CLI end-to-end across the model architectures whose assets
 # are present (Nemotron streaming RNN-T, Parakeet full-context TDT, Cohere AED,
-# Granite NAR, Canary-Qwen SALM).
+# Granite NAR, Canary-Qwen and Qwen3-ASR SALM, Whisper).
 #
 # Usage:
 #   scripts/verify-backends.sh [MODELS_DIR]
@@ -10,6 +10,7 @@
 # self-contained (pieces.txt bundled inside the .aimodel dir). Any backend whose
 # asset is missing is SKIPPED (not failed), so a partial model set still passes:
 #   nemotron-speech-streaming-en-0.6b-palette4.aimodel
+#   nemotron-3.5-asr-streaming-0.6b-palette4.aimodel   (multilingual; en-US + auto)
 #   parakeet-tdt-0.6b-v3-palette4.aimodel
 #   cohere-transcribe-03-2026-palette4.aimodel
 #   granite-speech-4.1-2b-nar-palette4.aimodel
@@ -18,6 +19,7 @@
 #   whisper-base-palette4.aimodel
 #   qwen3-asr-0.6b-palette4.aimodel
 #   qwen3-asr-1.7b-palette4.aimodel
+#   granite-speech-5.0-2b-palette4.aimodel
 #
 # Builds release if needed, runs each present backend on fixtures/sample.wav, and
 # checks the transcript. Exits non-zero on any failure.
@@ -27,6 +29,7 @@ cd "$(dirname "$0")/.."
 
 Q="${1:-$HOME/repos/voixful-models}"
 NEMOTRON="nemotron-speech-streaming-en-0.6b-palette4.aimodel"
+NEMOTRON35="nemotron-3.5-asr-streaming-0.6b-palette4.aimodel"
 PARAKEET="parakeet-tdt-0.6b-v3-palette4.aimodel"
 COHERE="cohere-transcribe-03-2026-palette4.aimodel"
 GRANITE="granite-speech-4.1-2b-nar-palette4.aimodel"
@@ -35,6 +38,7 @@ CANARY="canary-qwen-2.5b-palette4.aimodel"
 WHISPER="whisper-base-palette4.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
+GRANITE5="granite-speech-5.0-2b-palette4.aimodel"
 WAV="fixtures/sample.wav"
 BIN=".build/release/voixful"
 
@@ -61,14 +65,17 @@ echo "voixful backend verification (models: $Q)"
 check "languages" "$($BIN languages 2>&1 | tr '\n' ' ')" "en-US"
 run "nemotron streaming" "$NEMOTRON" "fox"
 run "nemotron json"      "$NEMOTRON" "text" --format json
+run "nemotron 3.5 en-US" "$NEMOTRON35" "fox" --language en-US
+run "nemotron 3.5 auto"  "$NEMOTRON35" "fox" --language auto
 run "parakeet"           "$PARAKEET" "quick brown fox"
 run "cohere"             "$COHERE"   "quick brown fox"
 run "granite"            "$GRANITE"  "quick brown fox"
 run "turboctc"           "$TURBOCTC" "quick brown fox"
 run "canary-qwen"        "$CANARY"   "quick brown fox"
 run "whisper"            "$WHISPER"  "quick brown fox"
-run "qwen3-asr 0.6b"     "$QWEN3_06" "quick brown fox"
-run "qwen3-asr 1.7b"     "$QWEN3_17" "quick brown fox"
+run "qwen3-asr 0.6b"     "$QWEN3_06" "test of the speech recognition"
+run "qwen3-asr 1.7b"     "$QWEN3_17" "test of the speech recognition"
+run "granite-speech-5"   "$GRANITE5" "quick brown fox"
 
 echo ""
 echo "TOTAL: $pass passed, $fail failed, $skip skipped"

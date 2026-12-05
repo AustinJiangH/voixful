@@ -34,16 +34,28 @@ public actor EncoderSession {
 
     // MARK: - Init
 
-    public init(model: AIModel, functionName: String = "encode") async throws {
+    /// Multilingual (Nemotron 3.5) assets only: the `[128]` language-prompt
+    /// one-hot passed as the `lang_id` input on every chunk. `nil` for the
+    /// English-only asset, whose encoder has no such input.
+    let langId: NDArray?
+
+    public init(
+        model: AIModel,
+        functionName: String = "encode",
+        config: NemotronAssetConfig = .englishDefault,
+        langId: NDArray? = nil
+    ) async throws {
         guard let fn = try model.loadFunction(named: functionName) else {
             throw ASRError.missingFunction(functionName)
         }
         self.function = fn
+        self.langId = langId
 
         // Shapes verified against the loaded NeMo encoder's
         // `get_initial_cache_state` / `input_example` (batch-first layout).
-        self.cacheLastChannel = NDArray(shape: [1, 24, 70, 1024], scalarType: .float32)
-        self.cacheLastTime = NDArray(shape: [1, 24, 1024, 8], scalarType: .float32)
+        // English: [1,24,70,1024]; Nemotron 3.5 (att_context [56,*]): [1,24,56,1024].
+        self.cacheLastChannel = NDArray(shape: config.cacheLastChannelShape, scalarType: .float32)
+        self.cacheLastTime = NDArray(shape: config.cacheLastTimeShape, scalarType: .float32)
         // The converted .aimodel reports this state as int32 even though
         // NeMo's get_initial_cache_state returns int64 — the coreai_torch
         // export lowers it during conversion. Match the .aimodel contract.
@@ -67,8 +79,10 @@ public actor EncoderSession {
         states.insert(&cacheLastTime, for: "cache_last_time")
         states.insert(&cacheLastChannelLen, for: "cache_last_channel_len")
 
+        var inputs: [String: NDArray] = ["mel_chunk": mel, "mel_length": melLength]
+        if let langId { inputs["lang_id"] = langId }
         var outputs = try await function.run(
-            inputs: ["mel_chunk": mel, "mel_length": melLength],
+            inputs: inputs,
             states: states
         )
 

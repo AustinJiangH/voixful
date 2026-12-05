@@ -43,9 +43,13 @@ import Foundation
 public actor GreedyRNNTDecoder {
     // MARK: - Constants
 
-    /// RNN-T blank token id. Hardcoded to the published checkpoint's value;
-    /// NOT a knob (anti-pattern).
+    /// RNN-T blank token id of the English-only checkpoint (the default).
+    /// The multilingual Nemotron 3.5 asset uses 13087; the per-instance value
+    /// is `blank`, taken from the asset's `nemotron.json`.
     public static let blankId: Int32 = 1024
+
+    /// This decoder's blank id (asset-specific; see `NemotronAssetConfig`).
+    public let blank: Int32
 
     /// Maximum non-blank emits per encoder time step. NeMo's default; the
     /// "stutter safety bound" — without it a misbehaving model can emit the
@@ -89,18 +93,22 @@ public actor GreedyRNNTDecoder {
     /// so raw encoder steps are projected on CPU too.
     let cpu: CPUTransducerDecoder?
 
-    public init(prediction: PredictionSession, joiner: JoinerSession) {
+    public init(prediction: PredictionSession, joiner: JoinerSession,
+                blankId: Int32 = GreedyRNNTDecoder.blankId) {
         self.prediction = prediction
         self.joiner = joiner
         self.cpu = nil
+        self.blank = blankId
         self.emittedTokens = []
     }
 
     /// Module-internal: `CPUTransducerDecoder` is not public API.
-    init(prediction: PredictionSession, joiner: JoinerSession, cpu: CPUTransducerDecoder?) {
+    init(prediction: PredictionSession, joiner: JoinerSession, cpu: CPUTransducerDecoder?,
+         blankId: Int32 = GreedyRNNTDecoder.blankId) {
         self.prediction = prediction
         self.joiner = joiner
         self.cpu = cpu
+        self.blank = blankId
         self.emittedTokens = []
     }
 
@@ -139,7 +147,7 @@ public actor GreedyRNNTDecoder {
                     var symbolsThisStep = 0
                     while symbolsThisStep < Self.maxSymbolsPerStep {
                         let (token, _) = cpu.join(encRaw: src.advanced(by: t * strides[1]))
-                        if token == Self.blankId { break }
+                        if token == blank { break }
                         newTokens.append(token)
                         cpu.step(token: token)
                         symbolsThisStep += 1
@@ -188,7 +196,7 @@ public actor GreedyRNNTDecoder {
                 // actor — no extra `await`.
                 let token = joiner.argmax(logits)
 
-                if token == Self.blankId {
+                if token == blank {
                     // Blank: stop emitting at this t, advance to t+1. This is
                     // the only path out of the inner loop other than hitting
                     // `maxSymbolsPerStep`.

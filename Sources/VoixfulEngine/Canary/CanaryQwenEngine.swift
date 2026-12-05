@@ -197,7 +197,24 @@ public actor CanaryQwenEngine {
         }
     }
 
+    /// One transcription at a time: the K/V caches live on the actor, and actor
+    /// reentrancy would otherwise let an overlapping call (e.g. a live-mic
+    /// refresh still draining when finalize starts) overwrite them mid-decode.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        await transcribeGate.acquire()
+        do {
+            let result = try await transcribeLocked(audio: audio)
+            await transcribeGate.release()
+            return result
+        } catch {
+            await transcribeGate.release()
+            throw error
+        }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         let melFlat = await melExtractor.extract(samples: audio)
         let realT = melFlat.count / Self.nMels
@@ -375,6 +392,7 @@ public actor CanaryQwenEngine {
         var posND = NDArray(shape: [1], scalarType: .int32)
         var pos = promptLen
         while ids.count < maxNew, tok != eosId, pos < maxSeq {
+            try Task.checkCancellation()   // a cancelled live refresh stops here
             // Repetition guard: greedy AR decode loops on non-speech input
             // ("the rest the rest ..."); at ~150 ms/step a runaway pass costs
             // ~40 s. Cut when the tail is a short repeating cycle.

@@ -11,6 +11,7 @@ Nemotron needs NeMo), its own package, its own README.
 convert/
 ├── README.md                 ← you are here (brand overview)
 ├── nemotron-streaming/       ← Nemotron Speech Streaming 0.6B (RNN-T, streaming)
+│                               + Nemotron 3.5 ASR 0.6B (40 locales; same pipeline, --model-id)
 │   ├── pyproject.toml · README.md
 │   └── nemotron_convert/     ← convert.py / extract.py / export.py / models.py / …
 ├── parakeet-tdt/             ← Parakeet TDT 0.6B v2/v3 (TDT, full-context)
@@ -28,9 +29,12 @@ convert/
 ├── canary-qwen/              ← Canary-Qwen 2.5B (SALM: Conformer + Qwen3-1.7B)
 │   ├── pyproject.toml · README.md
 │   └── canary_convert/       ← convert.py / extract.py / export.py / models.py / …
-├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3) — scaffold
+├── granite-speech-5/        ← Granite Speech 5.0 2B (SALM: conformer + Q-Former + Granite LLM)
 │   ├── pyproject.toml · README.md
-│   └── qwen3_asr_convert/    ← convert.py (scaffold; contract pinned, export TBD)
+│   └── granite5_convert/     ← convert.py / export.py / models.py / pipeline.py / parity.py / reference.py
+├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3)
+│   ├── pyproject.toml · README.md
+│   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; enc palette4 + dec palette6)
 └── whisper/                  ← OpenAI Whisper (attention encoder-decoder)
     ├── pyproject.toml · README.md
     └── whisper_convert/      ← convert.py / extract.py / export.py / models.py
@@ -89,11 +93,16 @@ so these compressed models run only via the streaming `feed()` path — the batc
   `../MODEL_CARD.md`:
   - **Nemotron** (`nvidia/nemotron-speech-streaming-en-0.6b`) →
     [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
+  - **Nemotron 3.5 ASR** (`nvidia/nemotron-3.5-asr-streaming-0.6b`) →
+    [OpenMDW-1.1](https://openmdw.ai/license/1-1/) (commercial use permitted;
+    retain attribution).
   - **Parakeet** (`nvidia/parakeet-tdt-0.6b-v3`) → **CC-BY-4.0** (attribution only).
   - **Cohere Transcribe** (`CohereLabs/cohere-transcribe-03-2026`) → its own upstream
     license (gated model — see `cohere-transcribe/README.md`).
   - **Granite Speech** (`ibm-granite/granite-speech-4.1-2b-nar`) → **Apache-2.0**
   - **Granite Speech TurboCTC** (`ibm-granite/granite-speech-5.0-470m-turboctc`) → **Apache-2.0**
+    (upstream weights; retain attribution).
+  - **Granite Speech 5.0** (`ibm-granite/granite-speech-5.0-2b`) → **Apache-2.0**
     (upstream weights; retain attribution).
   - **Canary-Qwen** (`nvidia/canary-qwen-2.5b`) → **CC-BY-4.0** (attribution only).
   - **Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B`, `Qwen/Qwen3-ASR-1.7B`) → **Apache-2.0**
