@@ -12,6 +12,7 @@
 //   nemotron-speech-streaming-en-0.6b-palette4.aimodel
 //   parakeet-tdt-0.6b-v3-palette4.aimodel
 //   cohere-transcribe-03-2026-palette4.aimodel
+//   qwen3-asr-0.6b-palette4.aimodel / qwen3-asr-1.7b-palette4.aimodel
 
 import AVFoundation
 import XCTest
@@ -24,6 +25,8 @@ final class BackendIntegrationTests: XCTestCase {
     static let nemotron = "nemotron-speech-streaming-en-0.6b-palette4.aimodel"
     static let parakeet = "parakeet-tdt-0.6b-v3-palette4.aimodel"
     static let cohere = "cohere-transcribe-03-2026-palette4.aimodel"
+    static let qwen3_06 = "qwen3-asr-0.6b-palette4.aimodel"
+    static let qwen3_17 = "qwen3-asr-1.7b-palette4.aimodel"
     /// The published Parakeet v3 build, which ships the CPU-decode sidecar
     /// (`<asset>.transducer.bin`) — the only thing vocab is validated against
     /// since the engine went vocab-agnostic.
@@ -143,5 +146,34 @@ final class BackendIntegrationTests: XCTestCase {
         let text = try await engine.transcribe(audio: sampleAudio()).text
         XCTAssertTrue(text.lowercased().contains("quick brown fox"),
                       "cohere transcript: '\(text)'")
+    }
+
+    /// Both Qwen3-ASR sizes run through the one manifest-driven engine; each
+    /// skips independently when its asset is absent.
+    func testQwen3ASRTranscribes() async throws {
+        let dir = try modelsDir()
+        var ran = 0
+        for file in [Self.qwen3_06, Self.qwen3_17] {
+            let model = dir.appendingPathComponent(file)
+            guard FileManager.default.fileExists(atPath: model.path) else { continue }
+            XCTAssertEqual(try ModelBackend.detect(modelURL: model), .qwen3, "auto-detect for \(file)")
+            let engine = try await Qwen3ASREngine(modelURL: model, piecesURL: model)
+            let audio = try sampleAudio()
+            let text = try await engine.transcribe(audio: audio).text
+            // The tail too: an fp16 (ANE/GPU) audio encoder keeps "quick brown fox"
+            // but turns "a test of the speech" into "the death of the" (0.6B) or
+            // empties the transcript (1.7B).
+            XCTAssertTrue(text.lowercased().contains("quick brown fox"),
+                          "\(file) transcript: '\(text)'")
+            XCTAssertTrue(text.lowercased().contains("test of the speech recognition"),
+                          "\(file) transcript: '\(text)'")
+            // Second pass = warm (functions loaded): the per-utterance latency.
+            let t0 = Date()
+            let warm = try await engine.transcribe(audio: audio).text
+            print(String(format: "[qwen3] %@ warm pass %.2fs", file, Date().timeIntervalSince(t0)))
+            XCTAssertEqual(warm, text, "\(file): warm pass must match the cold pass")
+            ran += 1
+        }
+        if ran == 0 { throw XCTSkip("no Qwen3-ASR asset present") }
     }
 }

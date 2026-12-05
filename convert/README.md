@@ -28,9 +28,9 @@ convert/
 ├── canary-qwen/              ← Canary-Qwen 2.5B (SALM: Conformer + Qwen3-1.7B)
 │   ├── pyproject.toml · README.md
 │   └── canary_convert/       ← convert.py / extract.py / export.py / models.py / …
-├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3) — scaffold
+├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3)
 │   ├── pyproject.toml · README.md
-│   └── qwen3_asr_convert/    ← convert.py (scaffold; contract pinned, export TBD)
+│   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; enc palette4 + dec palette6)
 └── whisper/                  ← OpenAI Whisper (attention encoder-decoder)
     ├── pyproject.toml · README.md
     └── whisper_convert/      ← convert.py / extract.py / export.py / models.py
