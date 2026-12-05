@@ -82,15 +82,32 @@ final class LanguageTests: XCTestCase {
 
     #if canImport(CoreAI)
 
-    /// `LangID.oneHot(.enUS)` returns a 128-dim NDArray with slot 0 set to 1.0
-    /// and the remaining 127 slots set to 0. Slot 0 because `.enUS` is the
-    /// first case in `Language.allCases` and `LangID.oneHot(...)` uses
-    /// `allCases.firstIndex(of:)` as the canonical mapping.
-    ///
-    /// VERIFY: this assumes the NeMo prompt-kernel slot order matches the
-    /// Swift `Language` enum declaration order. The LangID.swift VERIFY (2)
-    /// flags this too — once the NeMo lookup table is confirmed, either
-    /// reorder the enum or add an explicit mapping.
+    /// Every `Language` has its own prompt slot from the checkpoint's table,
+    /// all distinct, in range, and none colliding with the `auto` slot.
+    func testLangIDSlotTable() throws {
+        var seen: Set<Int> = []
+        for lang in Language.allCases {
+            let slot = try XCTUnwrap(LangID.defaultSlots[lang], "\(lang.rawValue) missing a prompt slot")
+            XCTAssertTrue((0..<LangID.dim).contains(slot))
+            XCTAssertNotEqual(slot, LangID.autoSlot)
+            XCTAssertTrue(seen.insert(slot).inserted, "duplicate slot \(slot) for \(lang.rawValue)")
+        }
+        XCTAssertEqual(LangID.slot(for: .deDE), 9)
+        XCTAssertEqual(LangID.slot(for: .esES), 2)
+        XCTAssertEqual(LangID.slot(for: .frCA), 100)
+    }
+
+    /// `auto`/`und`/`mul` request auto-detection; real locales don't.
+    func testLanguageResolve() throws {
+        XCTAssertEqual(Language.resolve(bcp47: "auto")?.autoDetect, true)
+        XCTAssertEqual(Language.resolve(bcp47: "und")?.autoDetect, true)
+        XCTAssertEqual(Language.resolve(bcp47: "de-DE")?.language, .deDE)
+        XCTAssertEqual(Language.resolve(bcp47: "de-DE")?.autoDetect, false)
+        XCTAssertNil(Language.resolve(bcp47: "xx-YY"))
+    }
+
+    /// `LangID.oneHot(.enUS)` returns a 128-dim NDArray with slot 0 (en-US in
+    /// the checkpoint's prompt dictionary) set to 1.0 and the rest 0.
     func testLangIDOneHot() throws {
         let oneHot = LangID.oneHot(.enUS)
 
@@ -118,14 +135,11 @@ final class LanguageTests: XCTestCase {
         }
     }
 
-    /// Spot-check that the hot slot index matches `Language.allCases.firstIndex(of:)`
-    /// for a non-first locale (zh-CN, which is in the broad-coverage tier and
-    /// thus has a non-trivial slot index).
+    /// The hot slot follows the checkpoint's `prompt_dictionary` (zh-CN = 4 in
+    /// nvidia/nemotron-3.5-asr-streaming-0.6b), NOT the enum declaration order.
     func testLangIDOneHotZhCN() throws {
-        guard let expectedSlot = Language.allCases.firstIndex(of: .zhCN) else {
-            XCTFail("Language.zhCN missing from allCases — should be unreachable")
-            return
-        }
+        let expectedSlot = 4
+        XCTAssertEqual(LangID.slot(for: .zhCN), expectedSlot)
         let oneHot = LangID.oneHot(.zhCN)
         let buf = oneHot.flatFloat32()
         XCTAssertEqual(buf[expectedSlot], 1.0,

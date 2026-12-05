@@ -14,6 +14,7 @@ import VoixfulEngine
 package struct NemotronResidentBackend: ResidentModelBackend {
     let modelURL: URL
     let language: Language
+    let autoDetect: Bool
     let chunkSize: ChunkSize
     let chunkSizeMS: Int
     let mode: ProcessingMode
@@ -23,7 +24,8 @@ package struct NemotronResidentBackend: ResidentModelBackend {
 
     package func load() async throws -> NemotronStreamingEngine {
         try await NemotronStreamingEngine(
-            modelURL: modelURL, language: language, chunkSize: chunkSize)
+            modelURL: modelURL, language: language, chunkSize: chunkSize,
+            autoDetectLanguage: autoDetect)
     }
 
     package func warm(_ engine: NemotronStreamingEngine) async {
@@ -64,7 +66,7 @@ extension ResidentModelActor where Backend == NemotronResidentBackend {
         clock: any Clock<Duration> = ContinuousClock()
     ) throws {
         let tag = locale.identifier(.bcp47)
-        guard let language = Language(rawValue: tag) else {
+        guard let resolved = Language.resolve(bcp47: tag) else {
             throw VoixfulError.unsupportedLocale(tag)
         }
         guard let chunkSize = ChunkSize(rawValue: "\(chunkSizeMS)ms") else {
@@ -74,7 +76,8 @@ extension ResidentModelActor where Backend == NemotronResidentBackend {
         self.init(
             backend: NemotronResidentBackend(
                 modelURL: modelURL,
-                language: language,
+                language: resolved.language,
+                autoDetect: resolved.autoDetect,
                 chunkSize: chunkSize,
                 chunkSizeMS: chunkSizeMS,
                 mode: mode,

@@ -163,11 +163,10 @@ public actor Tokenizer {
             var pieces: [String] = []
             pieces.reserveCapacity(tokens.count)
             for id in tokens {
-                if id == GreedyRNNTDecoder.blankId {
-                    // Blank should not appear in decoder output; skip
-                    // defensively rather than producing garbage.
-                    continue
-                }
+                // Blank (== piece count: 1024 English, 13087 multilingual) is
+                // never in `idToPiece`, so the lookup below skips it. Don't
+                // compare against a fixed blank id: 1024 is a real piece in the
+                // multilingual vocab.
                 guard let piece = idToPiece[id] else {
                     continue
                 }
@@ -204,6 +203,18 @@ public actor Tokenizer {
             hasWarnedStubMode = true
         }
         return ""
+    }
+
+    /// The last `<xx-YY>` language tag among `tokens`, without the brackets
+    /// (e.g. `"de-DE"`), or `nil`. Nemotron 3.5 in auto mode emits the detected
+    /// language's tag after the terminal punctuation.
+    public func lastLangTag(tokens: [Int32]) -> String? {
+        for id in tokens.reversed() {
+            if let piece = idToPiece[id], Self.isLangTag(piece) {
+                return String(piece.dropFirst().dropLast())
+            }
+        }
+        return nil
     }
 
     // MARK: - Helpers
