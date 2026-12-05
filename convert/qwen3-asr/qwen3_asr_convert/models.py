@@ -2,16 +2,17 @@
 
 Split (mirrors the runtime call sequence, same shape as Canary-Qwen):
 
-  encode_<W>      : mel [1,128,W] + length -> audio_embeds [1, S, 1024]
+  encode_<W>      : mel [1,128,W] + length -> audio_embeds [1, S, output_dim]
                     (static reimpl of the chunked Whisper-style audio tower;
                     S = (W//100)*13 audio tokens; block-local attention win 104)
-  embed_<N>       : token ids [1,N] -> embeds [1,N,1024]
-  prefill_asr_<L> : embeds [1,L,1024], last_idx [1] -> first token + K/V caches
+  embed_<N>       : token ids [1,N] -> embeds [1,N,hidden]
+  prefill_asr_<L> : embeds [1,L,hidden], last_idx [1] -> first token + K/V caches
   step_qwen3      : tok [1], pos [1] -> next token [1] (one AR step)
 
 The decoder wrappers (_QwenCore / QwenStep / QwenEmbed / QwenPrefill) are the
-Canary-Qwen SALM decode path, geometry read from the text config (Qwen3: 1024
-hidden, 28 layers, 16 heads, 8 KV, head_dim 128, rope 1e6). KV cache is fp16
+Canary-Qwen SALM decode path, geometry read from the text config (Qwen3: 28
+layers, 16 heads, 8 KV, head_dim 128, rope 1e6 for both sizes; hidden 1024 on
+0.6B, 2048 on 1.7B; audio output_dim == text hidden). KV cache is fp16
 states so the AR decoder lands on the ANE (the runtime rejects fp32 MemRef
 states); positioning trick keeps every graph static (see QwenStep).
 
@@ -249,8 +250,8 @@ class Qwen3ASRAudioEncoderForCoreAI(nn.Module):
         x = mel.view(1, self.n_mels, self.nc, 100).permute(2, 0, 1, 3).reshape(self.nc, 1, self.n_mels, 100)
         x = F.gelu(t.conv2d1(x)); x = F.gelu(t.conv2d2(x)); x = F.gelu(t.conv2d3(x))
         b, c, f, tt = x.size()
-        x = t.conv_out(x.permute(0, 3, 1, 2).contiguous().view(b, tt, c * f))   # [nc,13,896]
-        x = x.reshape(self.nc * tt, self.d_model)                              # [S,896]
+        x = t.conv_out(x.permute(0, 3, 1, 2).contiguous().view(b, tt, c * f))   # [nc,13,d_model]
+        x = x.reshape(self.nc * tt, self.d_model)                              # [S,d_model]
         x = x + self.pos
         for layer in t.layers:
             x = x + self._attn(layer, layer.self_attn_layer_norm(x))
@@ -258,4 +259,4 @@ class Qwen3ASRAudioEncoderForCoreAI(nn.Module):
             x = x + layer.fc2(layer.activation_fn(layer.fc1(h)))
         x = t.ln_post(x)
         x = t.proj2(t.act(t.proj1(x)))
-        return x.unsqueeze(0)                                                   # [1,S,1024]
+        return x.unsqueeze(0)                                                   # [1,S,output_dim]
