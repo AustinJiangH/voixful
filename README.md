@@ -202,8 +202,9 @@ is often garbled — it is capped to about 2 s, and merged into a neighbouring s
 when there is one. Measured on M5 Pro (1359 MB fp16 asset, 6-bit experts, fp32
 router): real-time factor ≈ 0.2–0.3, first speech ≈ 0.25 s warm, ≈1 GB footprint.
 Not in v1: voice cloning, emotion / steering controls, text normalization (numbers
-are read as the model guesses), speech editing. Audio quality has only been checked
-by STT round trips, not by ear. Details: `convert/zonos3-mini/README.md`.
+are read as the model guesses), speech editing. Audio quality has been checked
+by STT round trips and one informal listening pass over eight samples, not a formal evaluation. The asset is published at
+`AustinJiangH/voixful-zonos3-mini`. Details: `convert/zonos3-mini/README.md`.
 
 ## Building & testing
 

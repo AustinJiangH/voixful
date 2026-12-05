@@ -273,7 +273,8 @@ final class Zonos3Tests: XCTestCase {
         let tts = SynthesisModelRegistry.bundled
         let z = try XCTUnwrap(tts.model(id: "zonos3-mini"))
         XCTAssertEqual(z.synthesisBackend, .zonos3)
-        XCTAssertTrue(z.excludeFromDownloads)
+        XCTAssertFalse(z.excludeFromDownloads)
+        XCTAssertEqual(z.download.repo, "AustinJiangH/voixful-zonos3-mini")
         XCTAssertEqual(z.sampleRate, 44_100)
         XCTAssertEqual(z.voices, 27)
         XCTAssertTrue(tts.models.allSatisfy { $0.synthesisBackend != nil })
