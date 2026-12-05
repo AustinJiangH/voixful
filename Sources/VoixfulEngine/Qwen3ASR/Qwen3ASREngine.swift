@@ -290,7 +290,24 @@ public actor Qwen3ASREngine {
         }
     }
 
+    /// One transcription at a time: the K/V caches live on the actor, and actor
+    /// reentrancy would otherwise let an overlapping call (e.g. a live-mic
+    /// refresh still draining when finalize starts) overwrite them mid-decode.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        await transcribeGate.acquire()
+        do {
+            let result = try await transcribeLocked(audio: audio)
+            await transcribeGate.release()
+            return result
+        } catch {
+            await transcribeGate.release()
+            throw error
+        }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         // Whisper log-mel is a FIXED [nMels × 3000] (pad/trim to a 30 s window),
         // so there is a single encoder window; match it by frame count.
@@ -489,6 +506,7 @@ public actor Qwen3ASREngine {
         var posND = NDArray(shape: [1], scalarType: .int32)
         var pos = promptLen
         while ids.count < maxNew, tok != eosId, pos < maxSeq {
+            try Task.checkCancellation()   // a cancelled live refresh stops here
             // Repetition guard: greedy AR decode can loop on non-speech input,
             // emitting a short cycle until the maxNew cap. Trip only on a LONG
             // sustained cycle (32 tokens, period ≤3) — long enough that genuine
