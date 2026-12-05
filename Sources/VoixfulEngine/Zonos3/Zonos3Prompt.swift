@@ -77,7 +77,7 @@ public enum Zonos3Prompt {
 /// codec stream decodes [silence prefill | generated] from frame 0 in chunks ramping 1, 2, 4, 8, 15, 15, …; the
 /// prefill samples are dropped. Early partial-frame decode (`codebooks` < n) for the first chunk only: a frame
 /// becomes decodable once its first `codebooks` codebooks arrived; its missing residual codes go to the codec as −1.
-public struct Zonos3StreamPlan: Sendable {
+public struct Zonos3StreamPlan: Sendable, Equatable {
     public let nCodebooks: Int
     public let pad: Int32
     public let prefill: Int

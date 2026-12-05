@@ -118,7 +118,8 @@ public struct Zonos3Config: Decodable, Sendable {
     public let conditions: Conditions
     public let silenceFrame: [Int]
     public let silencePrefillFrames: Int
-    /// Upstream's codes-only silence classifier (assets converted before it was bundled have none).
+    /// Upstream's codes-only silence classifier. Optional only so an asset converted before it was bundled decodes
+    /// far enough for `load` to refuse it with a clear message (`Zonos3OutdatedAssetError`).
     public let silenceClassifier: SilenceClassifier?
     public let sampling: Sampling
     public let codec: Codec
@@ -139,8 +140,20 @@ public struct Zonos3Config: Decodable, Sendable {
         let url = modelURL.appendingPathComponent("zonos3.json")
         let cfg = try JSONDecoder().decode(Zonos3Config.self, from: Data(contentsOf: url))
         guard cfg.format == 1 else { throw ASRError.modelLoadFailed("zonos3.json format \(cfg.format) unsupported") }
+        // Without the classifier there is no speechless-take retry, no held output, and the length cap counts from
+        // row 0 (cutting short speech after a long lead-in): refuse rather than silently behave worse.
+        guard cfg.silenceClassifier != nil else {
+            throw Zonos3OutdatedAssetError(message: "\(modelURL.lastPathComponent): this asset predates the silence "
+                + "classifier; re-convert with convert/zonos3-mini")
+        }
         return cfg
     }
+}
+
+/// The asset is older than this engine supports (e.g. converted before the silence classifier was bundled).
+public struct Zonos3OutdatedAssetError: Error, Sendable, CustomStringConvertible {
+    public let message: String
+    public var description: String { message }
 }
 
 /// Host lookup tables, memory-mapped from the asset.
@@ -151,7 +164,7 @@ struct Zonos3Tables: @unchecked Sendable {
     let voiceRows: [[Float]]           // [voices][dim], pre-projected speaker rows
     let mixer: [[Float]]               // [2][taps]
     let resamplerKernel: [Float]       // [new, kl]
-    let silence: Zonos3SilenceClassifier?
+    let silence: Zonos3SilenceClassifier
 
     init(modelURL: URL, config: Zonos3Config) throws {
         dim = config.dim
@@ -173,17 +186,16 @@ struct Zonos3Tables: @unchecked Sendable {
         }
         mixer = [Array(cfloats[0..<taps]), Array(cfloats[taps..<(2 * taps)])]
         resamplerKernel = Array(cfloats[(2 * taps)...])
-        if let sc = config.silenceClassifier {
-            let raw = try Data(contentsOf: modelURL.appendingPathComponent(sc.file))
-            let w = raw.withUnsafeBytes { Array($0.bindMemory(to: Int8.self)) }
-            guard w.count == sc.nCodebooks * sc.codebookSize else {
-                throw ASRError.modelLoadFailed("\(sc.file) holds \(w.count) weights, expected \(sc.nCodebooks) x \(sc.codebookSize)")
-            }
-            silence = Zonos3SilenceClassifier(weights: w, nCodebooks: sc.nCodebooks, codebookSize: sc.codebookSize,
-                                              threshold: sc.threshold)
-        } else {
-            silence = nil
+        guard let sc = config.silenceClassifier else {
+            throw Zonos3OutdatedAssetError(message: "this asset predates the silence classifier; re-convert with convert/zonos3-mini")
         }
+        let raw = try Data(contentsOf: modelURL.appendingPathComponent(sc.file))
+        let w = raw.withUnsafeBytes { Array($0.bindMemory(to: Int8.self)) }
+        guard w.count == sc.nCodebooks * sc.codebookSize else {
+            throw ASRError.modelLoadFailed("\(sc.file) holds \(w.count) weights, expected \(sc.nCodebooks) x \(sc.codebookSize)")
+        }
+        silence = Zonos3SilenceClassifier(weights: w, nCodebooks: sc.nCodebooks, codebookSize: sc.codebookSize,
+                                          threshold: sc.threshold)
     }
 
     /// Accumulate row `row` of table `name` (bf16) into `dst` (fp32).
@@ -206,7 +218,7 @@ struct Zonos3Tables: @unchecked Sendable {
 /// Upstream's codes-only silence classifier of the codec's frames (`zonos3.tts.short_text.ShortCut._is_silent`,
 /// lingua `silence_frames_v1`, int8): a frame is silent when the sum of weights[k][code_k] over its codebooks exceeds
 /// the threshold; a frame holding a code outside the codebook (EOA, padding) is not silent.
-public struct Zonos3SilenceClassifier: Sendable {
+public struct Zonos3SilenceClassifier: Sendable, Equatable {
     public let weights: [Int8]          // [nCodebooks, codebookSize]
     public let nCodebooks: Int
     public let codebookSize: Int

@@ -4,13 +4,16 @@
 //
 // ZONOS3-specific knobs (sampling details, the raw speaking-rate bucket, a frame
 // cap) are `Zonos3Options`, taken by the overloads on this type only.
+//
+// Speed: generation runs at about 0.2–0.3× real time on an M5 Pro (GPU, warm), so a
+// consumer that plays chunks as they arrive never runs dry after the first one.
 
 import Foundation
 import VoixfulEngine
 import VoixfulSynthesis
 
 /// ZONOS3-only synthesis settings. nil fields keep the asset's defaults (upstream `registries/generation.json`).
-public struct Zonos3Options: Sendable, Equatable {
+public struct Zonos3Options: Sendable, Hashable {
     /// Keep the k most likely codes per codebook (≥ 1).
     public var topK: Int?
     /// Nucleus mass, in (0, 1].
@@ -25,7 +28,11 @@ public struct Zonos3Options: Sendable, Equatable {
     public var repetitionCodebooks: Int?
     /// The raw speaking-rate condition bucket, 0 (slowest) … 29 (fastest); overrides `SynthesisOptions.rate`.
     public var rateBucket: Int?
-    /// Upper bound on generated frames per sentence (15 per second of audio, ≥ 1). A stop here is silent.
+    /// Upper bound on generated rows per sentence (15 per second, ≥ 1), counted from the speech onset (a take's
+    /// silent lead-in is not counted) and including the 9 rows the codebook delay pattern needs to complete the last
+    /// frame — so `maxFrames: N` allows about N − 9 frames of speech. A take that reaches end-of-audio still
+    /// generates its 10-row tail past the bound. Tightens the engine's own length cap, never loosens it; a stop
+    /// here is silent (not an error).
     public var maxFrames: Int?
 
     public init(topK: Int? = nil, topP: Double? = nil, minP: Double? = nil, repetitionPenalty: Double? = nil,
@@ -49,15 +56,13 @@ public final class Zonos3Synthesizer: Synthesizing, @unchecked Sendable {
     public let sampleRate: Double
     private let engine: Zonos3Engine
     private let lock = NSLock()
-    private var running: [UUID: Task<Void, Never>] = [:]
-
-    /// Speaking rate (UTF-8 bytes per second) that `SynthesisOptions.rate == 1` maps to: typical speech
-    /// (the middle of the asset's `speaking_rate` condition buckets is ≈ 14).
-    public static let typicalBytesPerSecond = 14.0
+    private var running: [UUID: @Sendable () -> Void] = [:]
 
     public init(modelURL: URL) async throws {
         do {
             engine = try await Zonos3Engine(modelURL: modelURL)
+        } catch let e as Zonos3OutdatedAssetError {
+            throw SynthesisError(.unsupportedModel, e.message)
         } catch {
             throw SynthesisError(.engine, "could not load \(modelURL.lastPathComponent): \(error)")
         }
@@ -69,7 +74,11 @@ public final class Zonos3Synthesizer: Synthesizing, @unchecked Sendable {
 
     /// The stock voices of the asset at `modelURL`, read from its sidecar without loading the model.
     public static func voices(modelURL: URL) throws -> [SynthesisVoice] {
-        voices(try Zonos3Config.load(modelURL: modelURL))
+        do {
+            return voices(try Zonos3Config.load(modelURL: modelURL))
+        } catch let e as Zonos3OutdatedAssetError {
+            throw SynthesisError(.unsupportedModel, e.message)
+        }
     }
 
     static func voices(_ cfg: Zonos3Config) -> [SynthesisVoice] {
@@ -96,11 +105,25 @@ public final class Zonos3Synthesizer: Synthesizing, @unchecked Sendable {
 
     // MARK: - requests
 
+    /// Speaking rate (UTF-8 bytes per second) that `SynthesisOptions.rate == 1` maps to: the median of the
+    /// training speech — the middle edge of the asset's `speaking_rate` condition buckets (they are quantiles), ≈ 15.2
+    /// for ZONOS3-Mini. So rate 1.0 lands on the middle of the bucket range: bucket 15 of 0…29 (an even count has two
+    /// middle buckets; the median edge opens the upper one).
+    public var typicalBytesPerSecond: Double { Self.typicalBytesPerSecond(edges: engine.config.conditions.edges["speaking_rate"] ?? []) }
+
+    static func typicalBytesPerSecond(edges: [Double]) -> Double {
+        edges.isEmpty ? 15 : edges[edges.count / 2]
+    }
+
     /// The speaking-rate bucket a relative `rate` maps to: the bucket of `rate × typicalBytesPerSecond`.
     public func rateBucket(for rate: Double) -> Int { Self.rateBucket(for: rate, config: engine.config) }
 
     static func rateBucket(for rate: Double, config: Zonos3Config) -> Int {
-        Zonos3Prompt.bucket(of: rate * typicalBytesPerSecond, edges: config.conditions.edges["speaking_rate"] ?? [])
+        rateBucket(for: rate, edges: config.conditions.edges["speaking_rate"] ?? [])
+    }
+
+    static func rateBucket(for rate: Double, edges: [Double]) -> Int {
+        Zonos3Prompt.bucket(of: rate * typicalBytesPerSecond(edges: edges), edges: edges)
     }
 
     /// Validate everything and build the engine request (one path for `synthesize` and `synthesizeWithStats`).
@@ -168,6 +191,8 @@ public final class Zonos3Synthesizer: Synthesizing, @unchecked Sendable {
         switch error {
         case is CancellationError, is SynthesisError: return error
         case let e as Zonos3IncompleteError: return SynthesisError(.incomplete, e.description)
+        case let e as Zonos3NoSpeechError: return SynthesisError(.noSpeech, e.description)
+        case let e as Zonos3OutdatedAssetError: return SynthesisError(.unsupportedModel, e.message)
         case ASRError.invalidInput(let m): return SynthesisError(.invalidOption, m)
         default: return SynthesisError(.engine, String(describing: error))
         }
@@ -207,7 +232,7 @@ public final class Zonos3Synthesizer: Synthesizing, @unchecked Sendable {
                 }
                 self?.forget(id)
             }
-            running[id] = t
+            running[id] = { t.cancel() }
             return t
         }
         cont.onTermination = { @Sendable _ in task.cancel() }
@@ -215,22 +240,33 @@ public final class Zonos3Synthesizer: Synthesizing, @unchecked Sendable {
     }
 
     /// One request with its generation statistics (time to first audio, real-time factor, …) — for tools and
-    /// tests. Same request path, defaults and seed behaviour as `synthesize`.
+    /// tests. Same request path, defaults and seed behaviour as `synthesize`; cancelled by `cancel()` or by
+    /// cancelling the calling task (throws `CancellationError`).
     public func synthesizeWithStats(_ text: String, options: SynthesisOptions = .init(),
                                     zonos: Zonos3Options = .init(),
                                     onChunk: @escaping @Sendable (AudioChunk) -> Void) async throws -> Zonos3Stats {
         let request = try makeRequest(text, options: options, zonos: zonos)
         let rate = sampleRate
+        let engine = self.engine
+        let id = UUID()
+        let task: Task<Zonos3Stats, Error> = lock.withLock {
+            let t = Task {
+                try await engine.synthesize(request) { pcm in onChunk(AudioChunk(samples: pcm, sampleRate: rate)) }
+            }
+            running[id] = { t.cancel() }
+            return t
+        }
+        defer { forget(id) }
         do {
-            return try await engine.synthesize(request) { pcm in onChunk(AudioChunk(samples: pcm, sampleRate: rate)) }
+            return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         } catch {
             throw Self.map(error)
         }
     }
 
     public func cancel() async {
-        let tasks: [Task<Void, Never>] = lock.withLock { Array(running.values) }
-        tasks.forEach { $0.cancel() }
+        let cancels: [@Sendable () -> Void] = lock.withLock { Array(running.values) }
+        cancels.forEach { $0() }
     }
 
     private func forget(_ id: UUID) { lock.withLock { running[id] = nil } }

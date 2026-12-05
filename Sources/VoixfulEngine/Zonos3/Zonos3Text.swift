@@ -52,17 +52,22 @@ public enum Zonos3Text {
                                           "〕", "〗", "〙", "〛", "｣", "］", "｝"]
     /// Opening quotes / brackets stripped from a word before the abbreviation check.
     static let openers: Set<Character> = ["\"", "'", "“", "‘", "«", "‹", "(", "[", "{", "「", "『", "（", "《", "〈", "【"]
-    /// Words that end in a period without ending the sentence (lowercased, period dropped). Words with an inner
-    /// period ("e.g", "U.S", "z.B") and single letters (initials) are abbreviations too.
+    /// Words that end in a period without ending the sentence (lowercased, period dropped). Words with inner
+    /// periods whose parts are all one or two letters ("e.g", "U.S", "z.B", "Ph.D") and single letters (initials)
+    /// are abbreviations too. Kept free of ordinary words in the languages the model speaks ("mar", "est", "col",
+    /// "sept", "ave", "sig" are words in es / fr / it / pt …): those that are also abbreviations only count before a
+    /// number (`numberAbbreviations`).
     static let abbreviations: Set<String> = [
-        "mr", "mrs", "ms", "mx", "dr", "prof", "sr", "sra", "srta", "jr", "st", "mt", "ft", "vs", "eg", "ie", "cf",
-        "inc", "ltd", "co", "corp", "approx", "dept", "est", "gen", "col", "lt", "sgt", "capt", "cmdr", "rev", "hon",
-        "gov", "sen", "rep", "pres", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov",
-        "dec", "mme", "mlle", "bzw", "ca", "usw", "ggf", "evtl", "dra", "ud", "uds", "sig", "av", "ave", "blvd",
+        "mr", "mrs", "ms", "mx", "dr", "prof", "sr", "sra", "srta", "jr", "st", "mt", "vs", "eg", "ie", "cf",
+        "inc", "ltd", "corp", "approx", "dept", "lt", "sgt", "capt", "cmdr", "gov", "mme", "mlle", "bzw", "usw",
+        "ggf", "evtl", "dra", "uds", "blvd",
     ]
-    /// Abbreviations only before a number ("No. 5", "Fig. 3"), so "He said no. Then…" still splits.
-    static let numberAbbreviations: Set<String> = ["no", "nos", "nr", "fig", "figs", "vol", "p", "pp", "art", "ch",
-                                                   "sec", "pt"]
+    /// Abbreviations only before a number ("No. 5", "Fig. 3", "Mar. 5", "ca. 20"), so "He said no. Then…" and
+    /// "Fuimos al mar. Luego…" still split.
+    static let numberAbbreviations: Set<String> = [
+        "no", "nos", "nr", "fig", "figs", "vol", "p", "pp", "art", "ch", "sec", "pt", "ft", "ca", "approx", "est",
+        "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "av", "ave",
+    ]
 
     /// Split `text` into sentences: after `. ! ? …` (and Arabic / Devanagari enders) followed by whitespace, after
     /// full-width `。！？` always; closing quotes / brackets stay with their sentence; a period is not an end in a
@@ -113,7 +118,11 @@ public enum Zonos3Text {
         while let f = word.first, openers.contains(f) { word.removeFirst() }
         guard !word.isEmpty else { return false }
         if word.count == 1 && word[0].isLetter { return true }          // an initial: "J. R. Tolkien"
-        if word.contains(".") { return true }                            // "e.g.", "U.S.", "z.B."
+        if word.contains(".") {
+            // "e.g.", "U.S.", "z.B.", "Ph.D." — not "a.b@c.org." or "2.0." (a sentence can end in those)
+            let parts = word.split(separator: ".")
+            return !parts.isEmpty && parts.allSatisfy { $0.count <= 2 && $0.allSatisfy(\.isLetter) }
+        }
         let w = String(word).lowercased()
         if abbreviations.contains(w) { return true }
         if numberAbbreviations.contains(w) {
@@ -124,11 +133,22 @@ public enum Zonos3Text {
         return false
     }
 
-    /// The next word starts lowercase ("… etc. and so on", "Wait... what"): not a new sentence.
+    /// The next word is all lowercase ("… etc. and so on", "Wait... what"): not a new sentence. A word with a
+    /// capital inside ("iPhone", "eBay") starts one.
     static func continuesLowercase(_ chars: [Character], from: Int) -> Bool {
         var k = from
         while k < chars.count && (chars[k].isWhitespace || openers.contains(chars[k])) { k += 1 }
-        return k < chars.count && chars[k].isLowercase
+        guard k < chars.count && chars[k].isLowercase else { return false }
+        while k < chars.count && !chars[k].isWhitespace {
+            if chars[k].isUppercase { return false }
+            k += 1
+        }
+        return true
+    }
+
+    /// The text has something to read out: a letter or a digit (a request of only punctuation / symbols has not).
+    public static func hasSpeakableContent(_ text: String) -> Bool {
+        text.contains { $0.isLetter || $0.isNumber }
     }
 
     // MARK: planning
@@ -147,8 +167,9 @@ public enum Zonos3Text {
         return fw ? a + b : a + " " + b
     }
 
-    /// The generations for `text`: line breaks collapsed, one sentence per generation, a very short sentence merged
-    /// into the next one (else the previous one) when the result fits, pieces over `maxTokens` hard-split.
+    /// The generations for `text`: line breaks collapsed, one sentence per generation, a very short sentence (or one
+    /// with no letters or digits, e.g. "…") merged into the next one (else the previous one) when the result fits,
+    /// pieces over `maxTokens` hard-split.
     /// `tokens` counts a piece's text tokens (payload ids, no BOS/EOS).
     public static func plan(_ text: String, maxTokens: Int, tokens: (String) -> Int) -> [String] {
         let collapsed = collapseLineBreaks(text).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,7 +183,7 @@ public enum Zonos3Text {
                 candidate = s
             }
             pending = nil
-            if isShort(candidate, tokens: tokens(candidate)) {
+            if isShort(candidate, tokens: tokens(candidate)) || !hasSpeakableContent(candidate) {
                 pending = candidate
             } else {
                 merged.append(candidate)

@@ -54,7 +54,7 @@ public struct AudioChunk: Sendable, Equatable {
 
 /// Per-request synthesis options, the same for every backend. `nil` fields take the model's defaults; model-specific
 /// knobs (sampling details, raw condition buckets) live on the backend's own façade.
-public struct SynthesisOptions: Sendable, Equatable {
+public struct SynthesisOptions: Sendable, Hashable {
     /// The voice; nil = the first stock voice for `locale` (else the model's default voice).
     public var voice: SynthesisVoice?
     /// The language of the text; must be one of the model's `supportedLocales` (by language) when given.
@@ -64,7 +64,7 @@ public struct SynthesisOptions: Sendable, Equatable {
     /// Sampling temperature (≥ 0; 0 = greedy). nil = the model's default.
     public var temperature: Double?
     /// Speaking rate relative to the model's typical speech (1.0 = typical, 0.8 = slower, 1.25 = faster; > 0).
-    /// nil = the model's choice. How closely a model follows it is model-specific.
+    /// nil = the model's choice. How a backend maps it, and how closely the model follows it, is model-specific.
     public var rate: Double?
 
     public init(voice: SynthesisVoice? = nil, locale: Locale? = nil, seed: UInt64? = nil, temperature: Double? = nil,
@@ -107,6 +107,9 @@ public struct SynthesisError: Error, Sendable, Equatable, LocalizedError, Custom
         public static let invalidOption = Code(rawValue: "invalidOption")
         /// The model ran out of frames before finishing the text: the audio delivered is truncated.
         public static let incomplete = Code(rawValue: "incomplete")
+        /// Part of the text produced no speech (every attempt was silent), or the text has nothing speakable (only
+        /// punctuation / symbols). The message names the text; audio for the text before it has been delivered.
+        public static let noSpeech = Code(rawValue: "noSpeech")
         /// The file is not a text-to-speech model this package can load.
         public static let unsupportedModel = Code(rawValue: "unsupportedModel")
         /// The engine failed (model load, inference).
@@ -141,15 +144,15 @@ public protocol Synthesizing: Sendable {
 
     /// Synthesize `text`. Chunks arrive as soon as they are final (streaming); the stream finishes after the last
     /// one, or throws a `SynthesisError` (invalid options, unknown voice, unsupported locale, empty text — before
-    /// any audio; `incomplete` — after the audio produced so far).
+    /// any audio; `incomplete`, `noSpeech` — after the audio produced so far).
     ///
-    /// The stream buffers without bound: generation runs at a fraction of real time (~0.2× on an M5 Pro), so a
-    /// consumer that plays chunks as they arrive never falls behind, and one that does not consume at all holds
+    /// The stream buffers without bound: a backend that generates faster than real time (see its documentation)
+    /// stays ahead of a consumer that plays chunks as they arrive, and a consumer that does not consume at all holds
     /// the whole utterance in memory. Terminating the stream (dropping it, breaking out of the loop, or cancelling
     /// the consuming task) cancels the generation.
     func synthesize(_ text: String, options: SynthesisOptions) -> AsyncThrowingStream<AudioChunk, Error>
 
-    /// Stop any in-flight synthesis.
+    /// Stop every in-flight synthesis started on this instance.
     func cancel() async
 }
 

@@ -66,6 +66,32 @@ public struct Zonos3IncompleteError: Error, Sendable, CustomStringConvertible {
     }
 }
 
+/// A segment produced no speech: every take was silent (or the text has no letters or digits to speak). Thrown
+/// after the audio produced so far (the earlier segments) has been delivered; the rest of the text is not spoken.
+public struct Zonos3NoSpeechError: Error, Sendable, CustomStringConvertible {
+    public let segment: Int
+    public let segments: Int
+    /// Takes generated for the segment (0: the text has nothing speakable, nothing was generated).
+    public let takes: Int
+    public let text: String
+
+    public init(segment: Int, segments: Int, takes: Int, text: String) {
+        self.segment = segment
+        self.segments = segments
+        self.takes = takes
+        self.text = text
+    }
+
+    public var description: String {
+        let preview = text.count > 60 ? String(text.prefix(60)) + "..." : text
+        if takes == 0 {
+            return "no speech: the text \"\(preview)\" has no letters or digits to speak"
+        }
+        return "no speech: segment \(segment + 1) of \(segments) (\"\(preview)\") produced no speech in \(takes) "
+            + "takes" + (segment > 0 ? "; the audio so far was delivered, the rest of the text was not spoken" : "")
+    }
+}
+
 public actor Zonos3Engine {
     public nonisolated let config: Zonos3Config
     public nonisolated let tokenizer: Zonos3Tokenizer
@@ -264,15 +290,15 @@ public actor Zonos3Engine {
         var dumpRows: [Int32] = [], dumpPCM: [Float] = [], dumpArgmax: [Int32] = []
         let forced = ProcessInfo.processInfo.environment["ZONOS3_FORCE_ROWS"].flatMap { Self.readRows($0) }
         let pieces = segments(request.text)
-        var incomplete: Zonos3IncompleteError? = nil
+        guard Zonos3Text.hasSpeakableContent(request.text) else {
+            throw Zonos3NoSpeechError(segment: 0, segments: max(1, pieces.count), takes: 0, text: request.text)
+        }
+        var failure: Error? = nil
         for (si, text) in pieces.enumerated() {
             try Task.checkCancellation()
             stats.segments += 1
-            if si > 0 {
-                let gap = [Float](repeating: 0, count: Int(Self.interSegmentPause * Double(config.sampleRate)))
-                stats.samples += gap.count
-                await emit(gap)
-            }
+            // The pause before this segment goes out with its first audio (none if it produces no speech).
+            var gapPending = si > 0
             let ids = tokenizer.textIDs(text)
             let layout = Zonos3Prompt.layout(
                 textIDs: ids, nCodebooks: config.nCodebooks, audioPad: Int32(config.audioPadID),
@@ -294,36 +320,41 @@ public actor Zonos3Engine {
                 try? flat.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: dump!.appendingPathComponent("prompt\(si).i32"))
             }
             // A take with no speech (silent through the lead-in limit, or ended silent) is regenerated with another
-            // seed, at most `maxRetries` times (upstream retries short-text run-ons the same number of times). Nothing was
-            // emitted for it: the lead-in gate holds a take's audio until it gets loud.
-            var attempt = 0
-            while true {
-                resetLM()
-                resetCodec()
-                let tl = CFAbsoluteTimeGetCurrent()
-                var logits = try await prefill(emb, rows: layout.rows.count, stats: &stats)
-                stats.lmSeconds += CFAbsoluteTimeGetCurrent() - tl
-                var sampler = Zonos3Sampler(
-                    params: request.sampling,
-                    seed: request.seed &+ UInt64(si) &* 1_000_003 &+ UInt64(attempt) &* 7_919,
-                    vocab: config.audioVocab, codebookSize: config.codebookSize, padID: config.audioPadID,
-                    nCodebooks: config.nCodebooks)
-                let plan = Zonos3StreamPlan(nCodebooks: config.nCodebooks, pad: Int32(config.audioPadID),
-                                            prefill: layout.prefillRows, hop: config.hop,
-                                            firstChunk: config.codec.streamFirstChunk, chunk: config.codec.streamChunk,
-                                            codebooks: max(1, min(earlyCodebooks, config.nCodebooks)))
-                let budget = min(config.maxFrames, config.maxSeq - pos - 1)
-                var seg = Zonos3SegmentState(prefillRows: Array(layout.rows.suffix(layout.prefillRows)), plan: plan,
+            // seed, at most `maxRetries` times (upstream retries short-text run-ons the same number of times). The
+            // runner holds a take's audio until the classifier has found its speech onset, so a rejected take is
+            // never emitted.
+            // The context must hold the prompt, the budget and the post-EOS countdown the budget does not cut.
+            let budget = min(config.maxFrames, config.maxSeq - layout.rows.count - 1 - (config.nCodebooks + 1))
+            let plan = Zonos3StreamPlan(nCodebooks: config.nCodebooks, pad: Int32(config.audioPadID),
+                                        prefill: layout.prefillRows, hop: config.hop,
+                                        firstChunk: config.codec.streamFirstChunk, chunk: config.codec.streamChunk,
+                                        codebooks: max(1, min(earlyCodebooks, config.nCodebooks)))
+            let segment = Zonos3SegmentState(prefillRows: Array(layout.rows.suffix(layout.prefillRows)), plan: plan,
                                              nCodebooks: config.nCodebooks, eoaID: Int32(config.eoaID),
                                              lengthCap: cap, budget: budget,
                                              classifier: forced == nil ? tables.silence : nil,
                                              leadInLimit: Self.leadInLimitFrames)
-                var codecStream = makeCodecStream()
-                var gate = Zonos3LeadInGate()    // forced-row runs (decoder SNR checks) keep the raw timeline
-                var history: [[Int32]] = []
-                var stop: Zonos3SegmentState.Stop
-                while true {
-                    try Task.checkCancellation()
+            var logits: [Float] = []
+            var sampler: Zonos3Sampler? = nil
+            var codecStream = makeCodecStream()
+            var history: [[Int32]] = []
+            let outcome = try await Zonos3SegmentRunner.run(
+                segment: segment, maxRetries: Self.maxRetries, trimLeadIn: forced == nil,
+                begin: { attempt in
+                    resetLM()
+                    resetCodec()
+                    codecStream = makeCodecStream()
+                    history = []
+                    let tl = CFAbsoluteTimeGetCurrent()
+                    logits = try await prefill(emb, rows: layout.rows.count, stats: &stats)
+                    stats.lmSeconds += CFAbsoluteTimeGetCurrent() - tl
+                    sampler = Zonos3Sampler(
+                        params: request.sampling,
+                        seed: request.seed &+ UInt64(si) &* 1_000_003 &+ UInt64(attempt) &* 7_919,
+                        vocab: config.audioVocab, codebookSize: config.codebookSize, padID: config.audioPadID,
+                        nCodebooks: config.nCodebooks)
+                },
+                nextRow: {
                     if dump != nil {
                         // per-codebook argmax (pad excluded): teacher-forced agreement between asset variants
                         let v = config.audioVocab
@@ -333,57 +364,53 @@ public actor Zonos3Engine {
                             dumpArgmax.append(Int32(best))
                         }
                     }
-                    var codes = logits.withUnsafeBufferPointer { sampler.sample(logits: $0.baseAddress!, history: history) }
-                    if let forced { codes = Array(forced[history.count].prefix(config.nCodebooks)) }
+                    var codes = logits.withUnsafeBufferPointer { sampler!.sample(logits: $0.baseAddress!, history: history) }
+                    if let forced {
+                        // the cap stops at forced.count, but an EOA near the end runs its countdown past it: pad
+                        codes = history.count < forced.count ? Array(forced[history.count].prefix(config.nCodebooks))
+                            : [Int32](repeating: Int32(config.audioPadID), count: config.nCodebooks)
+                    }
                     history.append(codes)
                     if dump != nil { dumpRows += codes + [Int32(config.textPadID)] }
-                    let (chunk, stopped) = seg.push(codes)
-                    if let chunk {
-                        var outPCM = seg.out(try await decodeFrames(chunk, stream: &codecStream, stats: &stats))
-                        if forced == nil { outPCM = gate.pass(outPCM) }
-                        if !outPCM.isEmpty {
-                            if stats.firstAudioSeconds == nil { stats.firstAudioSeconds = CFAbsoluteTimeGetCurrent() - t0 }
-                            if dump != nil { dumpPCM += outPCM }
-                            stats.samples += outPCM.count
-                            await emit(output.apply(outPCM))
-                        }
-                    }
-                    if let stopped { stop = stopped; break }
+                    return codes
+                },
+                advance: { codes in
                     let ts = CFAbsoluteTimeGetCurrent()
                     logits = try await step(embedRow(codes), stats: &stats)
                     stats.lmSeconds += CFAbsoluteTimeGetCurrent() - ts
-                }
-                stats.frames += history.count
-                if Self.trace {
-                    FileHandle.standardError.write(Data(
-                        "[zonos3] segment \(si) take \(attempt): \(text.utf8.count) bytes, \(ids.count - 2) tokens, \(history.count) frames (onset \(seg.onsetFrame.map(String.init) ?? "-"), cap \(cap), budget \(budget)), stop=\(stop)\n".utf8))
-                }
-                if stop == .noSpeech && attempt < Self.maxRetries {
-                    attempt += 1
-                    stats.retries += 1
-                    continue
-                }
-                // end of stream: the rest of the frames, then the stream's flush
-                var tail: [Float] = []
-                if let codes = seg.finish() {
-                    tail = seg.out(try await decodeFrames(codes, stream: &codecStream, stats: &stats))
-                }
-                let flushed = codecStream.istft.flush()
-                tail += seg.out(seg.plan.flushCap(codecStream.resampler.push(flushed) + codecStream.resampler.flush()))
-                if forced == nil { tail = gate.pass(tail) }
-                if !tail.isEmpty {
+                },
+                decode: { frames in try await decodeFrames(frames, stream: &codecStream, stats: &stats) },
+                flush: { codecStream.resampler.push(codecStream.istft.flush()) + codecStream.resampler.flush() },
+                emit: { pcm in
+                    if gapPending {
+                        gapPending = false
+                        let gap = [Float](repeating: 0, count: Int(Self.interSegmentPause * Double(config.sampleRate)))
+                        stats.samples += gap.count
+                        await emit(gap)
+                    }
                     if stats.firstAudioSeconds == nil { stats.firstAudioSeconds = CFAbsoluteTimeGetCurrent() - t0 }
-                    if dump != nil { dumpPCM += tail }
-                    stats.samples += tail.count
-                    await emit(output.apply(tail))
-                }
-                if stop == .budget && forced == nil {
-                    incomplete = Zonos3IncompleteError(segment: si, segments: pieces.count, frames: history.count,
-                                                       text: text)
-                }
+                    if dump != nil { dumpPCM += pcm }
+                    stats.samples += pcm.count
+                    await emit(output.apply(pcm))
+                },
+                onTake: { take in
+                    stats.frames += take.rows
+                    if take.attempt > 0 { stats.retries += 1 }
+                    if Self.trace {
+                        FileHandle.standardError.write(Data(
+                            "[zonos3] segment \(si) take \(take.attempt): \(text.utf8.count) bytes, \(ids.count - 2) tokens, \(take.rows) frames (onset \(take.onsetFrame.map(String.init) ?? "-"), cap \(cap), budget \(budget)), stop=\(take.stop)\n".utf8))
+                    }
+                })
+            switch outcome.stop {
+            case .noSpeech:
+                failure = Zonos3NoSpeechError(segment: si, segments: pieces.count, takes: outcome.takes.count, text: text)
+            case .budget where forced == nil:
+                failure = Zonos3IncompleteError(segment: si, segments: pieces.count,
+                                                frames: outcome.takes.last!.rows, text: text)
+            default:
                 break
             }
-            if incomplete != nil { break }
+            if failure != nil { break }
         }
         stats.totalSeconds = CFAbsoluteTimeGetCurrent() - t0
         if let dump {
@@ -400,7 +427,7 @@ public actor Zonos3Engine {
                               String(describing: stats.codecCalls.sorted { $0.key > $1.key }) as NSString)
             FileHandle.standardError.write(Data(line.utf8))
         }
-        if let incomplete { throw incomplete }
+        if let failure { throw failure }
         return stats
     }
 
