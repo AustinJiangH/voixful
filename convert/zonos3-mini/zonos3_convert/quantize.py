@@ -2,8 +2,9 @@
 
 Palettized weights stay low-bit in memory on device and are expanded per layer, so they cut bandwidth (the
 dense-MoE step reads every expert) as well as disk. Upstream's own on-device recipe is 4-bit experts + 8-bit
-"mixers" (GDN in_proj, attention wq/wkv/wo/gater), everything else 16-bit; the router, latent projections, dense
-FFN and logits head stay unquantized here unless ``rest`` says ``*-all``.
+"mixers" (GDN in_proj, attention wq/wkv/wo/gater), everything else 16-bit; the latent projections, dense FFN and
+logits head stay unquantized here unless ``rest`` says ``*-all``, and the router is never palettized (it stays fp32
+even in the fp16 graph: it picks the experts).
 
   experts:  core.L.<l>.gate_up [64*3072, 256] (rows grouped by 16), core.L.<l>.down [256, 64*1536]
             (columns grouped by 16: grouping its 256 output rows would share one LUT across all 64 experts)
