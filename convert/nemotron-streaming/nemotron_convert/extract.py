@@ -45,7 +45,21 @@ def extract_modules_from_nemo(model_id: str) -> dict[str, Any]:
     # callers to test exportability (Branch A); if Branch A fails, the
     # preprocessor is reimplemented via TorchMetalKernel (Branch B) or in Swift+Accelerate
     # (Branch C), and convert.py does not pack it into the .aimodel.
+    # Nemotron 3.5 ASR (EncDecRNNTBPEModelWithPrompt): language-prompt fusion.
+    # `concat` is the switch NeMo's forward() keys on; the prompt table lives in
+    # cfg.model_defaults.prompt_dictionary (source of truth for slot indices).
+    prompt_kernel = getattr(model, "prompt_kernel", None)
+    prompt = None
+    if prompt_kernel is not None:
+        md = model.cfg.model_defaults
+        prompt = {
+            "kernel": prompt_kernel,
+            "num_prompts": int(getattr(model, "num_prompts", md.get("num_prompts", 128))),
+            "dictionary": {str(k): int(v) for k, v in dict(md.get("prompt_dictionary", {})).items()},
+        }
+
     return {
+        "prompt": prompt,
         "encoder": model.encoder,
         "prediction": model.decoder,
         "joiner": model.joint,
