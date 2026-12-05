@@ -247,7 +247,24 @@ public actor Granite5Engine {
 
     // MARK: - Transcribe
 
+    /// One transcription at a time: the K/V caches live on the actor, and actor
+    /// reentrancy would otherwise let an overlapping call (e.g. a live-mic
+    /// refresh still draining when finalize starts) overwrite them mid-decode.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        await transcribeGate.acquire()
+        do {
+            let result = try await transcribeLocked(audio: audio)
+            await transcribeGate.release()
+            return result
+        } catch {
+            await transcribeGate.release()
+            throw error
+        }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         let tail = Self.reflectTail
         // Smallest window whose real samples + reflect tail fit.
@@ -402,6 +419,7 @@ public actor Granite5Engine {
         var posND = NDArray(shape: [1], scalarType: .int32)
         var pos = promptLen
         while ids.count < maxNew, tok != eosId, pos < maxSeq {
+            try Task.checkCancellation()   // a cancelled live refresh stops here
             // Repetition guard (same as Qwen3-ASR): stop on a long sustained
             // short-period cycle — a greedy decoder loop on non-speech input.
             let repeatWindow = 32
