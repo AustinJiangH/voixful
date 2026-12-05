@@ -141,6 +141,7 @@ let package = Package(
             dependencies: [
                 "VoixfulSpeech",
                 "VoixfulSynthesis",
+                "VoixfulZonos3",
                 "VoixfulTUI",
                 "VoixfulKit",
                 "VoixfulNemotronStreaming",

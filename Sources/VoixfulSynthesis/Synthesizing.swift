@@ -4,9 +4,12 @@
 // `Synthesizing`, so apps drive any TTS backend the same way.
 //
 //   let tts: any Synthesizing = try await Zonos3Synthesizer(modelURL: url)
-//   for try await chunk in tts.synthesize("Hello there.", voice: tts.voices.first, locale: nil, options: .init()) {
+//   for try await chunk in tts.synthesize("Hello there.", options: .init(locale: Locale(identifier: "en-US"))) {
 //       player.schedule(chunk.samples, sampleRate: chunk.sampleRate)
 //   }
+//
+// Types that will grow (error codes) are structs with static constants, not
+// enums, so adding one is not a source break for consumers.
 
 import Foundation
 
@@ -49,63 +52,86 @@ public struct AudioChunk: Sendable, Equatable {
     public var duration: Double { Double(samples.count) / sampleRate }
 }
 
-/// Speaking rate as the model's conditioning understands it.
-public enum SpeakingRate: Sendable, Equatable {
-    /// Let the model choose (the default).
-    case automatic
-    /// A raw model bucket (ZONOS3: 0 = slowest … 29 = fastest).
-    case bucket(Int)
-    /// A target rate in UTF-8 bytes of text per second (ZONOS3's unit; ~14 is typical speech).
-    case bytesPerSecond(Double)
-}
-
-/// Per-request synthesis options. `nil` fields take the backend's defaults.
+/// Per-request synthesis options, the same for every backend. `nil` fields take the model's defaults; model-specific
+/// knobs (sampling details, raw condition buckets) live on the backend's own façade.
 public struct SynthesisOptions: Sendable, Equatable {
-    /// Seed for the sampler; the same seed + text + voice reproduces the take on the same asset.
+    /// The voice; nil = the first stock voice for `locale` (else the model's default voice).
+    public var voice: SynthesisVoice?
+    /// The language of the text; must be one of the model's `supportedLocales` (by language) when given.
+    public var locale: Locale?
+    /// Sampler seed; the same seed + text + voice reproduces the take on the same asset. nil = random.
     public var seed: UInt64?
-    public var speakingRate: SpeakingRate
+    /// Sampling temperature (≥ 0; 0 = greedy). nil = the model's default.
     public var temperature: Double?
-    public var topK: Int?
-    public var topP: Double?
-    public var repetitionPenalty: Double?
-    /// Upper bound on generated frames per text segment (ZONOS3: 15 frames per second of audio).
-    public var maxFrames: Int?
+    /// Speaking rate relative to the model's typical speech (1.0 = typical, 0.8 = slower, 1.25 = faster; > 0).
+    /// nil = the model's choice. How closely a model follows it is model-specific.
+    public var rate: Double?
 
-    public init(seed: UInt64? = nil, speakingRate: SpeakingRate = .automatic, temperature: Double? = nil,
-                topK: Int? = nil, topP: Double? = nil, repetitionPenalty: Double? = nil, maxFrames: Int? = nil) {
+    public init(voice: SynthesisVoice? = nil, locale: Locale? = nil, seed: UInt64? = nil, temperature: Double? = nil,
+                rate: Double? = nil) {
+        self.voice = voice
+        self.locale = locale
         self.seed = seed
-        self.speakingRate = speakingRate
         self.temperature = temperature
-        self.topK = topK
-        self.topP = topP
-        self.repetitionPenalty = repetitionPenalty
-        self.maxFrames = maxFrames
+        self.rate = rate
     }
-}
 
-public enum SynthesisError: Error, Sendable, CustomStringConvertible {
-    case unknownVoice(String)
-    case unsupportedLocale(String)
-    case emptyText
-    case engine(String)
-
-    public var description: String {
-        switch self {
-        case .unknownVoice(let v): return "unknown voice '\(v)'"
-        case .unsupportedLocale(let l): return "unsupported locale '\(l)'"
-        case .emptyText: return "nothing to synthesize"
-        case .engine(let e): return e
+    /// Throws `SynthesisError.invalidOption` for a non-positive / non-finite rate or a negative / non-finite
+    /// temperature.
+    public func validate() throws {
+        if let r = rate, !(r.isFinite && r > 0) {
+            throw SynthesisError(.invalidOption, "rate must be a positive multiplier (1.0 = typical speech), got \(r)")
+        }
+        if let t = temperature, !(t.isFinite && t >= 0) {
+            throw SynthesisError(.invalidOption, "temperature must be >= 0, got \(t)")
         }
     }
+}
+
+/// A synthesis failure: a stable `code` to branch on and a human-readable `message`.
+public struct SynthesisError: Error, Sendable, Equatable, LocalizedError, CustomStringConvertible {
+    /// Error codes. A struct with static constants (not an enum): new codes can be added without breaking
+    /// consumers' switches.
+    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public var description: String { rawValue }
+
+        /// The requested voice is not one of the model's stock voices.
+        public static let unknownVoice = Code(rawValue: "unknownVoice")
+        /// The requested locale's language is not one the model speaks.
+        public static let unsupportedLocale = Code(rawValue: "unsupportedLocale")
+        /// The text has nothing to speak.
+        public static let emptyText = Code(rawValue: "emptyText")
+        /// An option is out of range (rate, temperature, a backend-specific setting).
+        public static let invalidOption = Code(rawValue: "invalidOption")
+        /// The model ran out of frames before finishing the text: the audio delivered is truncated.
+        public static let incomplete = Code(rawValue: "incomplete")
+        /// The file is not a text-to-speech model this package can load.
+        public static let unsupportedModel = Code(rawValue: "unsupportedModel")
+        /// The engine failed (model load, inference).
+        public static let engine = Code(rawValue: "engine")
+    }
+
+    public let code: Code
+    public let message: String
+
+    public init(_ code: Code, _ message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+    public var description: String { message }
 }
 
 /// A module that turns text into speech.
 public protocol Synthesizing: Sendable {
     /// Human-readable model name, e.g. "ZONOS3-Mini".
     var modelName: String { get }
-    /// Stock voices.
+    /// Stock voices; the first is the model's default voice.
     var voices: [SynthesisVoice] { get }
-    /// Locales the model speaks (text in other languages may still work; this is the trained set).
+    /// Locales the model speaks (by language). Requests with another language throw `unsupportedLocale`.
     var supportedLocales: [Locale] { get }
     /// Output sample rate (Hz).
     var sampleRate: Double { get }
@@ -113,23 +139,75 @@ public protocol Synthesizing: Sendable {
     /// Load / warm every graph now instead of on the first request.
     func prewarm() async throws
 
-    /// Synthesize `text`. Chunks arrive as soon as they are final (streaming); the stream finishes after the
-    /// last one. Terminating the stream (or cancelling the consuming task) stops generation.
-    /// `voice` nil = the first voice matching `locale` (else the first voice).
-    func synthesize(_ text: String, voice: SynthesisVoice?, locale: Locale?,
-                    options: SynthesisOptions) -> AsyncThrowingStream<AudioChunk, Error>
+    /// Synthesize `text`. Chunks arrive as soon as they are final (streaming); the stream finishes after the last
+    /// one, or throws a `SynthesisError` (invalid options, unknown voice, unsupported locale, empty text — before
+    /// any audio; `incomplete` — after the audio produced so far).
+    ///
+    /// The stream buffers without bound: generation runs at a fraction of real time (~0.2× on an M5 Pro), so a
+    /// consumer that plays chunks as they arrive never falls behind, and one that does not consume at all holds
+    /// the whole utterance in memory. Terminating the stream (dropping it, breaking out of the loop, or cancelling
+    /// the consuming task) cancels the generation.
+    func synthesize(_ text: String, options: SynthesisOptions) -> AsyncThrowingStream<AudioChunk, Error>
 
     /// Stop any in-flight synthesis.
     func cancel() async
 }
 
+/// How `Synthesizing.selectVoice(for:)` picked the voice.
+public struct VoiceSelection: Sendable, Equatable {
+    public struct Reason: RawRepresentable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// The options named it.
+        public static let requested = Reason(rawValue: "requested")
+        /// The first stock voice of the requested locale's language.
+        public static let localeMatch = Reason(rawValue: "localeMatch")
+        /// The requested locale has no stock voice of its own: the model's default voice reads it.
+        public static let defaultForUnmatchedLocale = Reason(rawValue: "defaultForUnmatchedLocale")
+        /// No voice and no locale given: the model's default voice.
+        public static let modelDefault = Reason(rawValue: "modelDefault")
+    }
+
+    public let voice: SynthesisVoice
+    public let reason: Reason
+
+    public init(voice: SynthesisVoice, reason: Reason) {
+        self.voice = voice
+        self.reason = reason
+    }
+}
+
 extension Synthesizing {
-    /// The voice for `locale` when none is given: the first stock voice whose language matches the locale's
-    /// language code, else the first voice.
-    public func defaultVoice(for locale: Locale?) -> SynthesisVoice? {
-        if let code = locale?.language.languageCode?.identifier,
-           let v = voices.first(where: { $0.language == code }) { return v }
-        return voices.first
+    /// The voice a request with `options` uses, and why. Throws `unknownVoice` for a voice that is not a stock
+    /// voice and `unsupportedLocale` (listing the supported languages) for a locale the model does not speak.
+    public func selectVoice(for options: SynthesisOptions) throws -> VoiceSelection {
+        if let locale = options.locale { try requireSupported(locale) }
+        if let v = options.voice {
+            guard let match = voices.first(where: { $0.id == v.id }) else {
+                throw SynthesisError(.unknownVoice, "unknown voice '\(v.id)'; available: "
+                                     + voices.map(\.name).joined(separator: ", "))
+            }
+            return VoiceSelection(voice: match, reason: .requested)
+        }
+        guard let first = voices.first else { throw SynthesisError(.engine, "\(modelName) has no voices") }
+        guard let code = options.locale?.language.languageCode?.identifier else {
+            return VoiceSelection(voice: first, reason: .modelDefault)
+        }
+        if let v = voices.first(where: { $0.language == code }) { return VoiceSelection(voice: v, reason: .localeMatch) }
+        return VoiceSelection(voice: first, reason: .defaultForUnmatchedLocale)
+    }
+
+    /// Throws `unsupportedLocale` unless `locale`'s language is one of `supportedLocales`'.
+    public func requireSupported(_ locale: Locale) throws {
+        let code = locale.language.languageCode?.identifier
+        let supported = supportedLocales.compactMap { $0.language.languageCode?.identifier }
+        guard let code, supported.contains(code) else {
+            var seen = Set<String>()
+            let list = supportedLocales.map(\.identifier).filter { seen.insert($0).inserted }.joined(separator: ", ")
+            throw SynthesisError(.unsupportedLocale,
+                                 "\(modelName) does not speak '\(locale.identifier)'; supported: \(list)")
+        }
     }
 
     /// Look a stock voice up by id / name (case-insensitive).
@@ -138,10 +216,9 @@ extension Synthesizing {
     }
 
     /// Synthesize the whole text and return it as one buffer.
-    public func synthesizeAll(_ text: String, voice: SynthesisVoice? = nil, locale: Locale? = nil,
-                              options: SynthesisOptions = .init()) async throws -> AudioChunk {
+    public func synthesizeAll(_ text: String, options: SynthesisOptions = .init()) async throws -> AudioChunk {
         var samples: [Float] = []
-        for try await c in synthesize(text, voice: voice, locale: locale, options: options) { samples += c.samples }
+        for try await c in synthesize(text, options: options) { samples += c.samples }
         return AudioChunk(samples: samples, sampleRate: sampleRate)
     }
 }

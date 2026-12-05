@@ -46,5 +46,6 @@ public struct SynthesisModelEntry: Codable, Sendable, Equatable, Identifiable {
     public let notes: String?
     public let download: ModelEntry.Download
 
-    public var synthesisBackend: SynthesisBackend? { SynthesisBackend(rawValue: backend) }
+    /// The backend, when this package version knows it (nil for a row from a newer catalog).
+    public var synthesisBackend: SynthesisBackend? { SynthesisBackend.known.first { $0.rawValue == backend } }
 }
