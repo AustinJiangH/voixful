@@ -38,9 +38,17 @@ public struct NemotronAssetConfig: Sendable, Equatable {
     /// Slot for automatic language detection, if the asset supports it.
     public var autoPromptSlot: Int? { promptDictionary["auto"] }
 
-    /// Resolve the prompt slot for `language`, preferring the asset's own table.
-    public func promptSlot(for language: Language) -> Int {
-        promptDictionary[language.rawValue] ?? LangID.slot(for: language)
+    /// Resolve the prompt slot for `language` from the asset's own table. An
+    /// asset that ships a table but lacks the locale is an error — falling back
+    /// to another checkpoint's slot would condition the encoder on the wrong
+    /// language. Only a sidecar without a table uses the built-in 3.5 mapping.
+    public func promptSlot(for language: Language) throws -> Int {
+        if promptDictionary.isEmpty { return LangID.slot(for: language) }
+        guard let slot = promptDictionary[language.rawValue] else {
+            throw ASRError.modelLoadFailed(
+                "this Nemotron asset has no language prompt for \(language.rawValue)")
+        }
+        return slot
     }
 
     /// Load `<asset>/nemotron.json`; English defaults when absent.
@@ -61,6 +69,10 @@ public struct NemotronAssetConfig: Sendable, Equatable {
         if cfg.hasLanguagePrompt && cfg.numPrompts != LangID.dim {
             throw ASRError.modelLoadFailed(
                 "nemotron.json num_prompts=\(cfg.numPrompts); runtime supports \(LangID.dim)")
+        }
+        if let bad = cfg.promptDictionary.first(where: { !(0..<LangID.dim).contains($0.value) }) {
+            throw ASRError.modelLoadFailed(
+                "nemotron.json prompt slot \(bad.value) for \(bad.key) is outside 0..<\(LangID.dim)")
         }
         return cfg
     }

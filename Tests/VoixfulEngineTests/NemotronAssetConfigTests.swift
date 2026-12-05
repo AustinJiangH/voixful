@@ -36,8 +36,18 @@ final class NemotronAssetConfigTests: XCTestCase {
         XCTAssertEqual(cfg.blankId, 13087)
         XCTAssertEqual(cfg.cacheLastChannelShape, [1, 24, 56, 1024])
         XCTAssertEqual(cfg.autoPromptSlot, 101)
-        XCTAssertEqual(cfg.promptSlot(for: .deDE), 9)
-        // Not in the asset's table -> falls back to the built-in checkpoint table.
-        XCTAssertEqual(cfg.promptSlot(for: .jaJP), 10)
+        XCTAssertEqual(try cfg.promptSlot(for: .deDE), 9)
+        // Not in the asset's own table -> error, never another checkpoint's slot.
+        XCTAssertThrowsError(try cfg.promptSlot(for: .jaJP))
+    }
+
+    func testOutOfRangeSlotRejectedAtLoad() throws {
+        let asset = try tempAsset()
+        let json = """
+        {"language_prompt": true, "blank_id": 13087, "num_prompts": 128,
+         "prompt_dictionary": {"auto": 101, "en-US": 128}}
+        """
+        try json.write(to: asset.appendingPathComponent("nemotron.json"), atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try NemotronAssetConfig.load(modelURL: asset))
     }
 }
