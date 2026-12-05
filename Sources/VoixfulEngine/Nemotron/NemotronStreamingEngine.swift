@@ -184,7 +184,7 @@ public actor NemotronStreamingEngine {
                 }
                 slot = auto
             } else {
-                slot = config.promptSlot(for: language)
+                slot = try config.promptSlot(for: language)
             }
             self.langId = LangID.oneHot(slot: slot)
             self.autoDetectLanguage = autoDetectLanguage

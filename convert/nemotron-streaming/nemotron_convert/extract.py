@@ -51,6 +51,13 @@ def extract_modules_from_nemo(model_id: str) -> dict[str, Any]:
     prompt_kernel = getattr(model, "prompt_kernel", None)
     prompt = None
     if prompt_kernel is not None:
+        # NemotronEncoderForCoreAI always does cat([enc, prompt]) + prompt_kernel.
+        # A checkpoint whose forward() takes the non-concat branch would convert
+        # into a silently wrong asset, so refuse it.
+        if not getattr(model, "concat", True):
+            raise NotImplementedError(
+                "checkpoint uses concat=False language-prompt fusion; the export "
+                "wrapper only implements the concat path")
         md = model.cfg.model_defaults
         prompt = {
             "kernel": prompt_kernel,
