@@ -121,7 +121,18 @@ public actor GraniteNAREngine {
         }
     }
 
+    /// One transcription at a time (see SerialGate's engine rule). No per-call
+    /// decode state lives on the actor — only the lazy `loaded`/`pending`
+    /// function tables — so this gate is for uniformity: no double function
+    /// loads, no concurrent runs of one `InferenceFunction`, and a cancelled
+    /// (superseded) pass leaves before doing any work.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         let realFrames = (audio.count + Self.samplesPerFrame - 1) / Self.samplesPerFrame
         let window = windows.first(where: { $0.frames >= realFrames }) ?? windows[windows.count - 1]
@@ -138,6 +149,7 @@ public actor GraniteNAREngine {
 
         let encode = try await fn(window.encodeName)
         let tLoad = CFAbsoluteTimeGetCurrent()
+        try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
             inputs: ["audio": audioND],
             states: InferenceFunction.MutableViews())
@@ -146,6 +158,9 @@ public actor GraniteNAREngine {
             throw ASRError.missingOutput("encode outputs")
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
+        // A superseded pass (cancelled while encoding) stops here instead of
+        // decoding and holding the gate in front of the pass that replaced it.
+        try Task.checkCancellation()
 
         // CTC collapse: unique-consecutive over the id sequence, drop blank.
         var hypothesis: [Int32] = []

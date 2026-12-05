@@ -180,8 +180,21 @@ public actor ParakeetTDTEngine {
         }
     }
 
+    /// One transcription at a time: the prediction-network state (reset +
+    /// blank-seeded per call, advanced by every decode step) lives on the
+    /// actor, and actor reentrancy would otherwise let an overlapping call
+    /// (a live refresh still draining when finalize starts, or a resident
+    /// model's next transcriber) reset/advance it mid-pass. Measured before
+    /// the gate: the two passes' reset/seed prologues interleaved, the final
+    /// decoded from a doubly-seeded state and lost its sentence head.
+    private let transcribeGate = SerialGate()
+
     /// Transcribe a complete 16 kHz mono clip (full-context, one shot).
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         await prediction.reset()
         await melExtractor.reset()
 
@@ -224,7 +237,10 @@ public actor ParakeetTDTEngine {
         var lenND = NDArray(shape: [1], scalarType: .int32)
         lenND.setInt32(at: 0, to: Int32(useT))
 
-        // Full-context encode (no states).
+        // Full-context encode (no states). The encode can't be interrupted
+        // once dispatched, so a pass cancelled during mel (a live refresh
+        // superseded by finalize right after it was admitted) leaves here.
+        try Task.checkCancellation()
         let tMel = CFAbsoluteTimeGetCurrent()
         var outputs = try await encode.run(
             inputs: ["mel": melND, "mel_length": lenND],
@@ -234,6 +250,9 @@ public actor ParakeetTDTEngine {
             throw ASRError.missingOutput("enc_out")
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
+        // A superseded pass (cancelled while encoding) stops here instead of
+        // decoding and holding the gate in front of the pass that replaced it.
+        try Task.checkCancellation()
 
         let emitted: [Int32]
         if let cpu = cpuDecoder {
