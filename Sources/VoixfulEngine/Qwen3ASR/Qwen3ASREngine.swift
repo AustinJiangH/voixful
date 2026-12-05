@@ -87,6 +87,8 @@ public actor Qwen3ASREngine {
     private let kvScalarType: NDArray.ScalarType
 
     private static let trace = ProcessInfo.processInfo.environment["QWEN3_TRACE"] != nil
+    /// Per-pass decode split (prefill vs. AR steps), filled by `decode` for the trace line.
+    private var lastPrefillMs = 0.0, lastStepsMs = 0.0, lastSteps = 0
 
     public init(modelURL: URL, piecesURL: URL) async throws {
         _ = piecesURL  // self-contained: qwen3_asr.json + tokens.json in the asset
@@ -356,10 +358,12 @@ public actor Qwen3ASREngine {
         if Self.trace {
             let line = String(
                 format: "[qwen3/timing] audio=%.1fs window=%d | mel=%.0fms "
-                    + "encode=%.0fms asr=%.0fms (%d tok)\n",
+                    + "encode=%.0fms asr=%.0fms (%d tok; prefill=%.0fms steps=%.0fms "
+                    + "= %.1fms/step x%d)\n",
                 Double(audio.count) / 16_000, window.melFrames,
                 (tMel - t0) * 1000, (tEnc - tMel) * 1000, (tASR - tEnc) * 1000,
-                transcriptIds.count)
+                transcriptIds.count, lastPrefillMs, lastStepsMs,
+                lastSteps > 0 ? lastStepsMs / Double(lastSteps) : 0, lastSteps)
             FileHandle.standardError.write(Data(line.utf8))
         }
         return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -460,6 +464,7 @@ public actor Qwen3ASREngine {
         // returned caches into the persistent state buffers once per pass; the
         // step function then updates them statefully (one-hot write).
         let prefill = try await fn(prefillName)
+        let tPrefill0 = CFAbsoluteTimeGetCurrent()
         var out = try await prefill.run(
             inputs: ["embeds": embedsND, "last_idx": lastIdx],
             states: InferenceFunction.MutableViews())
@@ -470,8 +475,15 @@ public actor Qwen3ASREngine {
         }
         var tok = tok0.view(as: Int32.self).withUnsafePointer { p, _, _ in p[0] }
         loadPrefillCaches(kOut: kOut, vOut: vOut, rows: bucket)
+        lastPrefillMs = (CFAbsoluteTimeGetCurrent() - tPrefill0) * 1000
 
         let step = try await fn(stepName)
+        let tSteps0 = CFAbsoluteTimeGetCurrent()
+        var nSteps = 0
+        defer {
+            lastStepsMs = (CFAbsoluteTimeGetCurrent() - tSteps0) * 1000
+            lastSteps = nSteps
+        }
         var ids: [Int32] = []
         var tokND = NDArray(shape: [1], scalarType: .int32)
         var posND = NDArray(shape: [1], scalarType: .int32)
@@ -504,6 +516,7 @@ public actor Qwen3ASREngine {
             }
             tok = nxt.view(as: Int32.self).withUnsafePointer { p, _, _ in p[0] }
             pos += 1
+            nSteps += 1
         }
         return ids
     }

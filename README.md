@@ -28,12 +28,12 @@ signatures — same `transcribe` / `mic` commands for all of them.
 | **Cohere Transcribe** `CohereLabs/cohere-transcribe-03-2026` | 2 B | attention encoder-decoder | no (re-transcribe partials) | ok (~0.3 s passes) | **14 languages** | 5.20 |
 | **Canary-Qwen** `nvidia/canary-qwen-2.5b` | 2.5 B | SALM: Conformer + Qwen3-1.7B | no (re-transcribe partials) | sluggish (~3–4 s passes) — prefer for files | English only | 5.06 |
 | **Whisper** `openai/whisper-base` (…tiny/small/large-v3) | 74 M–1.5 B | attention encoder-decoder (fixed 30 s window) | no (re-transcribe partials) | good (30 s single-pass) | **multilingual** (99 languages) | 7.5² |
-| **Qwen3-ASR** `Qwen/Qwen3-ASR-0.6B` / `-1.7B` | 0.6 B / 1.7 B | SALM: audio encoder + Qwen3 decoder | no (re-transcribe partials) | files (provisional) | **multilingual** (52 languages) | 5.76³ |
+| **Qwen3-ASR** `Qwen/Qwen3-ASR-0.6B` / `-1.7B` | 0.6 B / 1.7 B | SALM: audio encoder + Qwen3 decoder | no (re-transcribe partials) | sluggish (~1.6 s / ~2.3 s passes) — prefer for files | **multilingual** (52 languages) | 5.76³ |
 
 ¹ Open ASR Leaderboard mean WER (lower is better), for the source checkpoints.
 ² Whisper WER is size-dependent (base ≈ 7–10%, large-v3 ≈ 4%); the row lists the `-base` default.
 
-³ Qwen3-ASR WER is the reported Qwen3-ASR-1.7B multilingual average; the 0.6B variant is not yet on the leaderboard. The **0.6B is converted and validated on-device** (`convert/qwen3-asr`, palette4 encoder + palette6 decoder; transcribes the fixture exactly). It's not yet published for download, so import the locally-converted asset to run it. Compute placement: the engine specializes the asset twice and defaults to **encode→CPU, decode→ANE** (~2.75 s / 5.5 s clip) — ANE fp16 flips argmax in the audio encoder, so the encoder stays on CPU. The 1.7B is registered but not yet converted.
+³ Qwen3-ASR WER is the reported Qwen3-ASR-1.7B multilingual average; the 0.6B variant is not yet on the leaderboard. **Both sizes are converted and validated on-device** (`convert/qwen3-asr`, palette4 audio encoder + palette6 decoder — both decoders collapse at 4-bit; 0.6B 533 MB, 1.7B 1404 MB; each transcribes the fixture exactly). Neither is published for download yet, so import the locally-converted asset to run it. Compute placement: the engine specializes the asset twice and defaults to **encode→CPU, decode→ANE** — ANE/GPU fp16 in the audio encoder flips words on the 0.6B and empties the transcript on the 1.7B, so the encoder stays on CPU; decode on ANE vs. GPU is within noise. Warm passes on the 5.5 s clip: 0.6B ~1.6 s, 1.7B ~2.1–2.5 s.
 
 **Streaming vs. live mic.** Only Nemotron streams natively (its encoder is
 cache-aware, so words appear *while* you speak). Every other backend is
@@ -192,6 +192,8 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 | Granite NAR 2B | ~0.29 s | encode 115 / edit 170 ms (mel in-graph) | best WER we ship (4.95); NO autoregressive loop — two dispatches per clip; `GRANITE_TRACE=1` |
 | Granite TurboCTC 470M | ~0.07 s | one dispatch (mel + encoder + CTC argmax in-graph): 65 ms @10 s window, 89 ms @20 s | WER 5.00 at Parakeet size; lowercase/no punctuation; `TURBOCTC_TRACE=1` |
 | Canary-Qwen 2.5B | ~4 s | encode ~1-2 s / decode ~150 ms/token | best punctuation+casing; decode is state-transfer-bound (235 MB KV round-trip/step) — x4 unrolling + fp16 states are the known fixes; `CANARY_TRACE=1` |
+| Qwen3-ASR 0.6B | ~1.6 s | encode 360 (CPU) / prefill 90 / ~49 ms/token (ANE) | multilingual; encode must stay on CPU (ANE fp16 flips words); `QWEN3_TRACE=1` |
+| Qwen3-ASR 1.7B | ~2.3 s | encode 390–420 (CPU) / prefill 210 / 65–79 ms/token (ANE) | multilingual, 5.76 WER; encode on ANE/GPU empties the transcript — keep CPU; decode GPU ≈ ANE; `QWEN3_TRACE=1` |
 
 - **Multi-window encoders** (all three backends): the runtime picks the smallest
   exported `encode_<frames>` that fits the clip (Cohere ladder 220–3500, Parakeet
@@ -238,7 +240,7 @@ voixful/
 │   ├── cohere-transcribe/      # attention encoder-decoder pipeline
 │   ├── granite-speech/         # CTC + single-pass LLM editor (NAR) pipeline
 │   ├── canary-qwen/            # SALM (Conformer + Qwen3) pipeline
-│   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline — scaffold
+│   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline (0.6B + 1.7B)
 │   └── whisper/                # attention encoder-decoder pipeline (fixed 30 s)
 ├── Tests/ · scripts/ · fixtures/
 ```
