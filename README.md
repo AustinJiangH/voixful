@@ -157,6 +157,38 @@ is a near-mechanical rename — swap `NemotronStreamingTranscriber` for
 protocols, `AnalyzerInput`, `TranscriptionResult`, `ReportingOption`,
 `ResultAttributeOption`. `VoixfulCLI/main.swift` is a full worked example.
 
+## Text-to-speech (ZONOS3-Mini)
+
+Voixful also speaks: a separate, model-agnostic `VoixfulSynthesis` core
+(`Synthesizing`: `voices`, `supportedLocales`, `prewarm()`, streamed
+`synthesize(_:voice:locale:options:)`) with **ZONOS3-Mini** (Zyphra, 0.89 B,
+Apache-2.0) as the first backend (`VoixfulZonos3`). 27 stock voices, ~40
+languages, 44.1 kHz audio streamed as it is generated.
+
+```sh
+voixful voices --model zonos3-mini-e6m8-fp16.aimodel
+voixful speak "Hello from your Mac." --model zonos3-mini-e6m8-fp16.aimodel --voice Wyatt --output hello.wav
+voixful speak "Guten Morgen!" --model … --language de --seed 7      # plays on the default output
+```
+
+```swift
+let tts = try await loadSynthesizer(model: url)          // VoixfulKit; detects the TTS backend
+for try await chunk in tts.synthesize("Hello there.", voice: tts.voice(named: "Imogen"),
+                                      locale: nil, options: .init(seed: 1)) {
+    player.schedule(chunk.samples)                        // mono Float PCM at tts.sampleRate
+}
+```
+
+TTS backends are a separate `SynthesisBackend` enum (detected by `step_zonos3`);
+`ModelBackend` is unchanged and `ModelBackend.detect` throws
+`NotATranscriptionModelError` on a TTS asset. The catalog is
+`Resources/tts-models.json` (`SynthesisModelRegistry`), kept out of `models.json`.
+Measured on M5 Pro (1358 MB fp16 asset, 6-bit experts): real-time factor ≈ 0.2,
+first audio ≈ 0.12 s warm, ≈1.1 GB footprint. Not in v1: voice cloning, emotion /
+steering controls, text normalization (numbers are read as the model guesses),
+speech editing. Audio quality has only been checked by STT round trips, not by
+ear. Details: `convert/zonos3-mini/README.md`.
+
 ## Building & testing
 
 ```sh
@@ -241,6 +273,10 @@ voixful/
 │   ├── VoixfulWhisper/             # WhisperTranscriber : Transcribing
 │   ├── VoixfulQwen3ASR/            # Qwen3ASRTranscriber : Transcribing
 │   ├── VoixfulGraniteSpeech5/      # Granite5Transcriber : Transcribing
+│   ├── VoixfulSynthesis/           # text-to-speech core (Synthesizing, AudioChunk, WAVEncoder)
+│   ├── VoixfulZonos3/              # Zonos3Synthesizer : Synthesizing
+│   ├── VoixfulSynthesis/           # text-to-speech core (Synthesizing, AudioChunk, WAVEncoder)
+│   ├── VoixfulZonos3/              # Zonos3Synthesizer : Synthesizing
 │   ├── VoixfulFullContext/         # LiveFullContextTranscriber (live mic for the above)
 │   └── VoixfulCLI/             # `voixful` executable
 ├── convert/                    # model conversion, one dir per model
@@ -251,6 +287,7 @@ voixful/
 │   ├── canary-qwen/            # SALM (Conformer + Qwen3) pipeline
 │   ├── granite-speech-5/       # SALM (Conformer + Q-Former + Granite LLM) pipeline
 │   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline (0.6B + 1.7B)
+│   ├── zonos3-mini/            # TTS: GDN/attention LM + ZAC-1 decoder pipeline
 │   └── whisper/                # attention encoder-decoder pipeline (fixed 30 s)
 ├── Tests/ · scripts/ · fixtures/
 ```
