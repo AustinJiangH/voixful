@@ -180,8 +180,10 @@ for try await chunk in tts.synthesize("Hello there. How are you?", options: opti
 ```
 
 `SynthesisOptions` is the same for every backend (voice, locale, seed, temperature,
-a relative `rate`); ZONOS3-only knobs (sampling details, the raw speaking-rate
-bucket) are `Zonos3Options` on `Zonos3Synthesizer`. A locale the model does not speak
+a relative `rate`; `Hashable`); ZONOS3-only knobs (sampling details, the raw
+speaking-rate bucket, a per-sentence row bound) are `Zonos3Options` on
+`Zonos3Synthesizer`. On ZONOS3, `rate: 1.0` is the median training speaking rate
+(the middle `speaking_rate` edge, ≈ 15.2 UTF-8 bytes/s), i.e. bucket 15 of 0…29. A locale the model does not speak
 throws `SynthesisError` (`.unsupportedLocale`); `selectVoice(for:)` says which voice
 a request uses. `SynthesisBackend`, `SynthesisError.Code` and friends are structs
 with static constants, so new cases are not source breaks; TTS backends are detected
@@ -190,10 +192,15 @@ by `step_zonos3`, `ModelBackend` is unchanged and `ModelBackend.detect` throws
 `Resources/tts-models.json` (`SynthesisModelRegistry`), kept out of `models.json`.
 
 Text is spoken one sentence per generation (0.2 s between sentences); every
-generation is length-capped. **Limitation:** a very short text on its own ("Yes.")
+generation is length-capped. A sentence the model renders silent is retried with
+other seeds; rejected takes are never played. If every take is silent — or the text
+has no letters or digits, e.g. `"…"` — the stream delivers the audio before it and
+then throws `SynthesisError.noSpeech`; `voixful speak` exits non-zero (no WAV when
+there is no audio at all). Assets converted before the silence classifier was
+bundled are refused at load (re-convert with `convert/zonos3-mini`). **Limitation:** a very short text on its own ("Yes.")
 is often garbled — it is capped to about 2 s, and merged into a neighbouring sentence
 when there is one. Measured on M5 Pro (1359 MB fp16 asset, 6-bit experts, fp32
-router): real-time factor ≈ 0.2–0.3, first speech ≈ 0.24 s warm, ≈1 GB footprint.
+router): real-time factor ≈ 0.2–0.3, first speech ≈ 0.25 s warm, ≈1 GB footprint.
 Not in v1: voice cloning, emotion / steering controls, text normalization (numbers
 are read as the model guesses), speech editing. Audio quality has only been checked
 by STT round trips, not by ear. Details: `convert/zonos3-mini/README.md`.

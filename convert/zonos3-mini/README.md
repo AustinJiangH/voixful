@@ -153,9 +153,12 @@ two prefill calls, rounds 2–3 of `--prewarm --repeat 4`: 11.5 ms fp16 router,
 `prefill_zonos3_8` 13.1 ms, `decode_zac_1` 6.9 ms, `decode_zac_15` 10.8 ms. RTF ≈
 0.2–0.3 (one sentence per generation adds a prefill per sentence). **First audio is
 now the first speech sample** (the engine trims each take's silent lead-in, below):
-0.24 s warm for a one-sentence request (it was 0.12 s to the first, silent, chunk
-before; speech itself starts earlier for a listener because the lead-in is
-generated faster than real time). A fresh process with a cached specialization:
+0.25 s warm for a one-sentence request ("Hello from your Mac.", 4 seeds; 0.28–0.61 s
+for other texts, up to 0.9 s when a take opens on a long quiet stretch). Holding a
+take until the classifier confirms its onset costs 0–0.14 s against the
+amplitude-gate-only engine (12 text × seed cases, `--prewarm --repeat 3`, 3rd round:
+median +0.01 s, 0.242 → 0.253 s on the short text, worst case 0.407 → 0.546 s where
+the onset frame is 13). A fresh process with a cached specialization:
 first audio 2.3–2.4 s; first-ever specialization ~30 s. Memory: phys footprint ≈
 0.95–1.1 GB (RSS reads 13–25 GB because it counts the mmapped weights / compiled
 cache).
@@ -173,22 +176,33 @@ speech). So:
 - **One generation per sentence.** Enders `. ! ? …` (and `؟ ۔ । ॥`) followed by
   whitespace, full-width `。！？` always; closing quotes / brackets stay with their
   sentence; no split inside numbers (`3.5`), after abbreviations (`Dr.`, `e.g.`,
-  `U.S.`, initials, `No. 5`) or before a lowercase continuation.
+  `U.S.`, initials, `No. 5`) or before an all-lowercase continuation ("etc. and").
+  A word with inner periods is an abbreviation only when every part is 1–2 letters
+  (`z.B.`, `Ph.D.` — not `a.b@c.org.` or `2.0.`); words that are ordinary words in
+  en/de/es/fr/it/pt (`mar`, `est`, `sept`, `ave`, months, …) count as abbreviations
+  only before a number (`Mar. 5`); a next word with a capital inside (`iPhone`)
+  starts a sentence.
 - **Very short sentences merge** into the next sentence (else the previous one):
-  at most 2 words and 4 tokens — upstream's short-text rule (`max_words` 2).
+  at most 2 words and 4 tokens — upstream's short-text rule (`max_words` 2). So do
+  pieces without a letter or digit (`…`). A request with nothing speakable at all
+  throws `SynthesisError.noSpeech` before generating.
 - **Hard split** of anything still over 160 tokens (the context limit: prompt +
   1024 frames ≤ 1536 rows), on grapheme boundaries by token count, cut back to the
   last whitespace / punctuation when that keeps half the piece. 840 Chinese
   characters without punctuation: 8 generations, all ending on end-of-audio, 165 s,
   content correct by STT (before: one prompt of 1000+ rows, silently truncated after
   379 frames / 24.7 s).
-- **Pause between sentences: 0.2 s of silence.** Upstream has no in-model gap; its
+- **Pause between sentences: 0.2 s of silence** (emitted with the next sentence's
+  first audio, so a sentence that fails leaves no trailing pause). Upstream has no in-model gap; its
   studio speaks a pasted script one sentence per take with 0.35 s between takes
   (`studio/src/state/lines.ts`, `DEFAULT_GAP`). Each take here already ends on its
   own trailing silence, so the measured pauses between sentences are 0.39–0.71 s
   (−50 dBFS gate; take tail + 0.2 s + at most 0.15 s of kept lead-in).
 - **Length cap** (always on): `ceil(15 × spokenBytes / 6.55) + 15` frames, plus 9
-  rows for the delay pattern, counted from **speech onset**. 6.55 B/s is the lowest
+  rows for the delay pattern, counted from **speech onset**. Neither the cap nor the
+  frame budget cuts the 11-row countdown after end-of-audio (it completes the
+  frames before the EOS; `"Good morning."` seed 1 had its last 9 frames, 0.53 s,
+  dropped when the cap fell inside it). 6.55 B/s is the lowest
   `speaking_rate` edge (only the slowest 1/30 of training speech is slower); halved
   when the request asks for bucket 0. `spokenBytes` counts ASCII digits as 5 bytes
   and `% $ € £ ¥ & @ # + = § °` as 6: text is not normalized, so "555 0199 … May
@@ -202,12 +216,21 @@ speech). So:
   audio produced so far — `voixful speak` writes the audio, prints the error and
   exits 1.
 - **Speech onset, speechless takes, lead-in.** Upstream's codes-only silence
-  classifier (bundled `silence.bin`) marks the first voiced frame. A take silent for
-  2 s, or ending without a voiced frame, is regenerated with another seed (at most 2
+  classifier (bundled `silence.bin`; an asset converted without it is refused at
+  load: "this asset predates the silence classifier; re-convert with
+  convert/zonos3-mini") marks the first voiced frame. A take silent for 2 s, or
+  ending without a voiced frame, is regenerated with another seed (at most 2
   retries, upstream's `max_retries`): `"Yes."` seed 2 and `"Okay, thanks."` seed 1
-  produced nothing / 3 s of silence on the first take. A take's silent lead-in
-  (0.7–1.5 s for short texts, ≈ −85 dBFS) is trimmed to 0.15 s before the first
-  sample above −44 dBFS.
+  produced nothing / 3 s of silence on the first take. A take's audio is **held
+  until the classifier has found its onset** (frame g is classified once row g + 9
+  exists), so a rejected take is never audible, however noisy. If every take of a
+  sentence is speechless, the audio of the sentences before it is delivered and
+  the stream ends with `SynthesisError.noSpeech` naming the sentence; `voixful
+  speak` writes / plays what it has (no WAV when there is nothing), prints the
+  error and exits 1. A take's silent lead-in (0.7–1.5 s for short texts, ≈ −85
+  dBFS) is trimmed to 0.15 s before the first sample above −44 dBFS. The swap and
+  retry logic runs in `Zonos3SegmentRunner` behind injectable row / decode
+  closures, so it is unit-tested without an asset.
 
 **Short texts on their own remain a limitation.** Upstream fixes them
 (`tts/short_text.py`) by generating `text + pause marker + filler sentence` and
