@@ -13,6 +13,7 @@ Sidecars written into the asset directory:
                    text table [8197, 1024], condition tables [11|11|31, 1024]
   voices.bin       the 27 stock voices' speaker rows, pre-projected through speaker_projection (fp32 [27, 1024])
   codec.bin        host stream constants (fp32): FIR mixer [2, 127], resampler kernel [735, 770]
+  silence.bin      upstream's codes-only silence classifier (int8 [10, 4096] + threshold in zonos3.json)
 
   python -m zonos3_convert.convert --output ~/repos/voixful-models/2026-12/tts/zonos3-mini-fp32.aimodel
 """
@@ -20,6 +21,7 @@ Sidecars written into the asset directory:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import shutil
@@ -112,6 +114,15 @@ def write_sidecars(out: Path, lm, codec, zac: ZacChunkForCoreAI, args, quant: di
     from zonos3.tokenizer.matched_codec import entry
 
     codec_entry = entry(c.audio_codec)
+    # silence.bin: upstream's codes-only silence classifier of this codec's frames (registries/short_text.json
+    # "silence": int8 weights [n_codebooks, codebook_size]; a frame is silent when the sum of weights[k][code_k]
+    # exceeds the threshold). The engine uses it to find where speech starts (length cap, speechless-take retry).
+    reg = json.loads((U.SRC / "model" / "src" / "zonos3" / "registries" / "short_text.json").read_text())
+    sil = reg["silence"]
+    assert sil["codec"] == c.audio_codec, f"silence classifier is for {sil['codec']}, not {c.audio_codec}"
+    sil_w = np.frombuffer(base64.b64decode(sil["weights"]), dtype=np.int8)
+    assert sil_w.size == int(sil["n_codebooks"]) * int(sil["codebook_size"])
+    sil_w.tofile(out / "silence.bin")
     manifest = {
         "format": 1,
         "model": "Zyphra/ZONOS3-Mini lm/zonos3_mini + ZAC-1 keep2_plain",
@@ -145,6 +156,9 @@ def write_sidecars(out: Path, lm, codec, zac: ZacChunkForCoreAI, args, quant: di
                        "units": dict(c.condition_units)},
         "silence_frame": [int(x) for x in codec_entry["silence_frame"]],
         "silence_prefill_frames": SILENCE_PREFILL,
+        "silence_classifier": {"file": "silence.bin", "dtype": "int8", "n_codebooks": int(sil["n_codebooks"]),
+                               "codebook_size": int(sil["codebook_size"]), "threshold": int(sil["threshold"]),
+                               "source": "registries/short_text.json silence (silence_frames_v1)"},
         "sampling": dict(SAMPLING),
         "codec": {
             "file": "codec.bin",
@@ -174,8 +188,11 @@ def main(argv=None) -> int:
     ap.add_argument("--lm-dtype", choices=["fp32", "fp16"], default="fp32")
     ap.add_argument("--experts", choices=["none", "palette4", "palette6", "palette8"], default="none",
                     help="palettize the MoE expert weights")
-    ap.add_argument("--rest", choices=["none", "palette4", "palette6", "palette8"], default="none",
-                    help="palettize the other LM matrices (attention / GDN / dense FFN / router / head)")
+    ap.add_argument("--rest", choices=["none", "palette4", "palette6", "palette8", "palette4-all", "palette6-all",
+                                       "palette8-all"], default="none",
+                    help="palettize the mixers (GDN in_proj, attention wq/wkv/wo/gater); with a -all suffix (e.g. palette8-all) "
+                         "also the logits head, latent projections and layer-0 dense FFN. The router is never "
+                         "palettized (it picks the experts)")
     ap.add_argument("--codec", choices=["none", "palette8", "palette6"], default="none")
     ap.add_argument("--only", choices=["all", "lm", "codec", "step"], default="all")
     ap.add_argument("--workers", type=int, default=8)
@@ -193,12 +210,15 @@ def main(argv=None) -> int:
     quant = {"experts": args.experts, "rest": args.rest, "codec": args.codec}
     if args.lm_dtype == "fp16":
         # fp16 graph (weights + activations); the GDN recurrence stays fp32 (models.LMCore.gdn), and so do the
-        # tiny per-head GDN params
+        # tiny per-head GDN params and the MoE router (norm weight, router matrix, balancing biases: upstream keeps
+        # the biases fp32 and selects the top-2 in fp32, models.LMCore.ffn)
         core = core.half()
         for m in core.L:
-            for name in ("neg_a", "dt_bias"):
+            for name in ("neg_a", "dt_bias", "router_norm", "bias"):
                 if hasattr(m, name):
                     getattr(m, name).data = getattr(m, name).data.float()
+            if hasattr(m, "router"):
+                m.router.float()
     if args.experts != "none" or args.rest != "none":
         from .quantize import palettize_core
 

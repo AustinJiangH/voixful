@@ -184,12 +184,15 @@ class LMCore(nn.Module):
             flat = m.w_in(x)
             return m.w_out(flat[:, :2048] * F.silu(flat[:, 2048:]))
         T = x.shape[0]
-        logits = m.router(rms(x, m.router_norm, eps=self.eps))         # [T, 64]
+        # the router (norm, matmul, top-2 selection, combine weights) runs in fp32 whatever the graph dtype: upstream
+        # keeps balancing_biases fp32 and selects on logits.float() - bias (reference/lm.py Zonos3LM.cast and
+        # _feed_forward); convert.py keeps router_norm / router / bias fp32 in the fp16 graph
+        logits = m.router(rms(x.float(), m.router_norm, eps=self.eps))  # [T, 64] fp32
         sel = logits - m.bias
         m1 = sel.max(-1, keepdim=True).values
         m2 = torch.where(sel >= m1, torch.full_like(sel, MASK_NEG), sel).max(-1, keepdim=True).values
         chosen = sel >= m2                                                  # the top-2 (ties: measure zero)
-        w = torch.softmax(torch.where(chosen, logits, torch.full_like(logits, MASK_NEG)), -1)  # [T, 64]
+        w = torch.softmax(torch.where(chosen, logits, torch.full_like(logits, MASK_NEG)), -1).to(x.dtype)  # [T, 64]
         latent = m.latent_down(x)                                      # [T, 256]
         gu = m.gate_up(latent).reshape(T, N_EXP, 2, EXP_HID)
         h = F.silu(gu[:, :, 0]) * gu[:, :, 1] * w.unsqueeze(-1)            # [T, 64, 1536]
