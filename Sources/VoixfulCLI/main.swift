@@ -13,6 +13,7 @@ import AVFoundation
 import Foundation
 import VoixfulSpeech
 import VoixfulSynthesis
+import VoixfulZonos3
 import VoixfulTUI
 import VoixfulKit
 import VoixfulNemotronStreaming
@@ -245,7 +246,17 @@ struct Languages: AsyncParsableCommand {
 
 struct Speak: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Synthesize speech from text (plays it, or writes a WAV with --output)."
+        abstract: "Synthesize speech from text (plays it, or writes a WAV with --output).",
+        discussion: """
+        The text is spoken one sentence per generation, with a 0.2 s pause between sentences; a very short \
+        sentence ("Yes.") is merged into a neighbouring one. Text is read as written (no number or abbreviation \
+        normalization).
+
+        Limitation: a very short text on its own (one or two words, e.g. "Yes." or "No.") is often garbled or \
+        replaced by other words — the model was trained on whole sentences, and upstream's fix for short texts \
+        needs alignment heads this port does not have. Such takes are cut after about 2 s; put a short reply \
+        inside a sentence when you can.
+        """
     )
 
     @Argument(help: "The text to speak.")
@@ -254,16 +265,16 @@ struct Speak: AsyncParsableCommand {
     @Option(help: "Path to the TTS .aimodel directory.")
     var model: String
 
-    @Option(help: "Stock voice name (see `voixful voices`). Default: the first voice for --language.")
+    @Option(help: "Stock voice name (see `voixful voices`). Default: the first voice for --language, else the model's default voice.")
     var voice: String?
 
-    @Option(name: .shortAndLong, help: "BCP-47 language of the text (picks the default voice; the model reads the text as written).")
+    @Option(name: .shortAndLong, help: "BCP-47 language of the text (must be one the model speaks; picks the default voice; the model reads the text as written).")
     var language: String?
 
-    @Option(help: "Speaking rate in UTF-8 bytes per second (~14 is typical); default: the model's choice.")
+    @Option(help: "Speaking rate relative to typical speech (1.0 = typical, 0.8 = slower, 1.25 = faster); default: the model's choice.")
     var rate: Double?
 
-    @Option(help: "Speaking-rate bucket 0 (slowest) … 29 (fastest); overrides --rate.")
+    @Option(help: "ZONOS3 speaking-rate bucket 0 (slowest) … 29 (fastest); overrides --rate.")
     var rateBucket: Int?
 
     @Option(help: "Sampler seed (same seed + text + voice + asset = same audio).")
@@ -281,64 +292,94 @@ struct Speak: AsyncParsableCommand {
     @Flag(help: "Run every graph once before synthesizing (first-run compile off the request; timing aid).")
     var prewarm: Bool = false
 
-    @Option(name: .customLong("repeat"), help: "Synthesize the text N times in one process (timing aid; the output keeps the last take).")
+    @Option(name: .customLong("repeat"), help: "Synthesize the text N times in one process (timing aid); only the last take is played / written.")
     var repeats: Int = 1
 
     func run() async throws {
+        guard repeats >= 1 else { throw ValidationError("--repeat must be >= 1") }
         let url = URL(fileURLWithPath: model)
-        guard try SynthesisBackend.detect(modelURL: url) != nil else {
-            throw ValidationError("\(model) is not a text-to-speech model")
-        }
-        let tts = try await loadSynthesizer(model: url)
-        let locale = language.map { Locale(identifier: $0) }
+        let (backend, entry) = try SynthesisRegistry.entry(model: url)
+        let tts = try await entry.make(url)
         var chosen: SynthesisVoice? = nil
         if let voice {
             guard let v = tts.voice(named: voice) else {
                 throw ValidationError("unknown voice '\(voice)'; available: \(tts.voices.map(\.name).joined(separator: ", "))")
             }
             chosen = v
-        } else {
-            chosen = tts.defaultVoice(for: locale)
         }
-        var opts = SynthesisOptions(seed: seed, temperature: temperature)
-        if let rateBucket { opts.speakingRate = .bucket(rateBucket) } else if let rate { opts.speakingRate = .bytesPerSecond(rate) }
+        let options = SynthesisOptions(voice: chosen, locale: language.map { Locale(identifier: $0) }, seed: seed,
+                                       temperature: temperature, rate: rate)
+        try options.validate()
+        let selection = try tts.selectVoice(for: options)
+        switch selection.reason {
+        case .localeMatch:
+            note("voice: \(selection.voice.name) (the first \(selection.voice.language) voice)")
+        case .defaultForUnmatchedLocale:
+            note("voice: \(selection.voice.name) (the default voice: no stock voice speaks \(language ?? "-") natively)")
+        case .modelDefault:
+            note("voice: \(selection.voice.name) (the default voice)")
+        default:
+            break
+        }
+        var zonos = Zonos3Options()
+        if let rateBucket {
+            guard backend == .zonos3 else { throw ValidationError("--rate-bucket only applies to ZONOS3 models") }
+            zonos.rateBucket = rateBucket
+        }
+        let synthesize: () -> AsyncThrowingStream<AudioChunk, Error> = {
+            if let z = tts as? Zonos3Synthesizer { return z.synthesize(text, options: options, zonos: zonos) }
+            return tts.synthesize(text, options: options)
+        }
         if prewarm {
             let tp = CFAbsoluteTimeGetCurrent()
             try await tts.prewarm()
-            if stats {
-                FileHandle.standardError.write(Data(String(format: "prewarm=%.2fs\n", CFAbsoluteTimeGetCurrent() - tp).utf8))
-            }
+            if stats { note(String(format: "prewarm=%.2fs", CFAbsoluteTimeGetCurrent() - tp)) }
         }
-        var samples: [Float] = []
         let player = output == nil ? try StreamingPlayer(sampleRate: tts.sampleRate) : nil
-        for _ in 0..<max(1, repeats) {
+        var samples: [Float] = []
+        var failure: Error? = nil
+        for take in 1...repeats {
+            let last = take == repeats
             samples = []
+            var count = 0
             let t0 = CFAbsoluteTimeGetCurrent()
             var first: Double? = nil
-            for try await chunk in tts.synthesize(text, voice: chosen, locale: locale, options: opts) {
-                if first == nil { first = CFAbsoluteTimeGetCurrent() - t0 }
-                samples += chunk.samples
-                player?.schedule(chunk.samples)
+            do {
+                for try await chunk in synthesize() {
+                    if first == nil { first = CFAbsoluteTimeGetCurrent() - t0 }
+                    count += chunk.samples.count
+                    if last {
+                        samples += chunk.samples
+                        player?.schedule(chunk.samples)
+                    }
+                }
+            } catch let e as SynthesisError where e.code == .incomplete {
+                failure = e          // the audio so far is kept; reported after it is written / played
             }
             let total = CFAbsoluteTimeGetCurrent() - t0
-            let seconds = Double(samples.count) / tts.sampleRate
+            let seconds = Double(count) / tts.sampleRate
             if stats {
                 // phys_footprint (what Activity Monitor calls Memory): RSS also counts the clean, file-backed
                 // pages of the mmapped weights and compiled-graph cache, which overstates real use many-fold.
                 let (now, peak) = memoryFootprint()
-                FileHandle.standardError.write(Data(String(
-                    format: "voice=%@ audio=%.2fs total=%.2fs first_audio=%.3fs rtf=%.3f footprint=%.0fMB peak_footprint=%.0fMB\n",
-                    (chosen?.name ?? "-") as NSString, seconds, total, first ?? -1, seconds > 0 ? total / seconds : 0,
-                    now, peak).utf8))
+                note(String(format: "take=%d voice=%@ audio=%.2fs total=%.2fs first_audio=%.3fs rtf=%.3f footprint=%.0fMB peak_footprint=%.0fMB",
+                            take, selection.voice.name as NSString, seconds, total, first ?? -1,
+                            seconds > 0 ? total / seconds : 0, now, peak))
             }
+            if failure != nil { break }
         }
         if let output {
-            try WAVEncoder.data(samples: samples, sampleRate: Int(tts.sampleRate))
-                .write(to: URL(fileURLWithPath: output))
+            try WAVEncoder.data(samples: samples, sampleRate: Int(tts.sampleRate)).write(to: URL(fileURLWithPath: output))
         } else {
             await player?.drain()
         }
+        if let failure {
+            note("error: \(failure.localizedDescription)")
+            throw ExitCode.failure
+        }
     }
+
+    private func note(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 }
 
 /// Plays float chunks on the default output as they arrive.
@@ -387,12 +428,9 @@ struct Voices: AsyncParsableCommand {
 
     func run() async throws {
         let url = URL(fileURLWithPath: model)
-        guard try SynthesisBackend.detect(modelURL: url) != nil else {
-            throw ValidationError("\(model) is not a text-to-speech model")
-        }
-        // Read the bundled voice index without specializing the graphs.
-        let cfg = try Zonos3Config.load(modelURL: url)
-        for v in cfg.voices {
+        // The backend's registry row reads the voice index without specializing the graphs.
+        let (_, entry) = try SynthesisRegistry.entry(model: url)
+        for v in try entry.voices(url) {
             let style = v.style.isEmpty ? "" : " (\(v.style))"
             print("\(v.name.padding(toLength: 10, withPad: " ", startingAt: 0)) \(v.language.padding(toLength: 3, withPad: " ", startingAt: 0)) \(v.gender)\(style)")
         }
