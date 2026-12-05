@@ -220,7 +220,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
             guard utterance.count - lastVolatileCount >= Self.volatileStrideSamples else { return }
             lastVolatileCount = utterance.count
             if let transcript = try? await engine.transcribe(audio: utterance) {
-                continuation.yield(makeResult(text: transcript.text, isFinal: false))
+                continuation.yield(makeResult(text: transcript.text, language: transcript.language, isFinal: false))
             }
 
         case .streaming:
@@ -259,7 +259,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
                 transcript = try await engine.finish()
             }
             if debug { logDebug("finalize text='\(transcript.text)'") }
-            continuation.yield(makeResult(text: transcript.text, isFinal: true))
+            continuation.yield(makeResult(text: transcript.text, language: transcript.language, isFinal: true))
             continuation.finish()
         } catch {
             let wrapped = VoixfulError.engine("finalize failed: \(error)")
@@ -275,7 +275,12 @@ public actor NemotronStreamingTranscriber: Transcribing {
 
     // MARK: - Result construction
 
-    private func makeResult(text rawText: String, isFinal: Bool) -> TranscriptionResult {
+    private func makeResult(
+        text rawText: String, language transcriptLanguage: String? = nil, isFinal: Bool
+    ) -> TranscriptionResult {
+        // Only auto mode reports a detected language; "auto" means the model
+        // emitted no tag (so nothing was detected).
+        let detected = autoDetect && transcriptLanguage != "auto" ? transcriptLanguage : nil
         let start = utteranceStart ?? 0
         let duration = Double(samplesSeen) / 16_000.0
 
@@ -290,7 +295,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
             start: CMTime(seconds: start, preferredTimescale: 1_000),
             duration: CMTime(seconds: duration, preferredTimescale: 1_000)
         )
-        return TranscriptionResult(text: text, range: range, isFinal: isFinal)
+        return TranscriptionResult(text: text, range: range, isFinal: isFinal, detectedLanguage: detected)
     }
 
     // MARK: - Debug
