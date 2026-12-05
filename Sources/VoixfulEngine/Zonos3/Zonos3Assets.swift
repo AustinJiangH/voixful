@@ -80,6 +80,15 @@ public struct Zonos3Config: Decodable, Sendable {
                  streamChunk = "stream_chunk"
         }
     }
+    public struct SilenceClassifier: Decodable, Sendable {
+        public let file: String
+        public let nCodebooks: Int
+        public let codebookSize: Int
+        public let threshold: Int
+        enum CodingKeys: String, CodingKey {
+            case file, nCodebooks = "n_codebooks", codebookSize = "codebook_size", threshold
+        }
+    }
     public struct Language: Decodable, Sendable {
         public let code: String, label: String, speech: String
     }
@@ -109,6 +118,8 @@ public struct Zonos3Config: Decodable, Sendable {
     public let conditions: Conditions
     public let silenceFrame: [Int]
     public let silencePrefillFrames: Int
+    /// Upstream's codes-only silence classifier (assets converted before it was bundled have none).
+    public let silenceClassifier: SilenceClassifier?
     public let sampling: Sampling
     public let codec: Codec
     public let languages: [Language]
@@ -119,7 +130,8 @@ public struct Zonos3Config: Decodable, Sendable {
              text, dim, maxSeq = "max_seq", maxFrames = "max_frames", prefillBlocks = "prefill_blocks",
              decodeBuckets = "decode_buckets", maskNeg = "mask_neg", ropeTheta = "rope_theta", state,
              lmDtype = "lm_dtype", embeddings, voicesFile = "voices_file", voices, conditions,
-             silenceFrame = "silence_frame", silencePrefillFrames = "silence_prefill_frames", sampling, codec,
+             silenceFrame = "silence_frame", silencePrefillFrames = "silence_prefill_frames",
+             silenceClassifier = "silence_classifier", sampling, codec,
              languages
     }
 
@@ -139,6 +151,7 @@ struct Zonos3Tables: @unchecked Sendable {
     let voiceRows: [[Float]]           // [voices][dim], pre-projected speaker rows
     let mixer: [[Float]]               // [2][taps]
     let resamplerKernel: [Float]       // [new, kl]
+    let silence: Zonos3SilenceClassifier?
 
     init(modelURL: URL, config: Zonos3Config) throws {
         dim = config.dim
@@ -160,6 +173,17 @@ struct Zonos3Tables: @unchecked Sendable {
         }
         mixer = [Array(cfloats[0..<taps]), Array(cfloats[taps..<(2 * taps)])]
         resamplerKernel = Array(cfloats[(2 * taps)...])
+        if let sc = config.silenceClassifier {
+            let raw = try Data(contentsOf: modelURL.appendingPathComponent(sc.file))
+            let w = raw.withUnsafeBytes { Array($0.bindMemory(to: Int8.self)) }
+            guard w.count == sc.nCodebooks * sc.codebookSize else {
+                throw ASRError.modelLoadFailed("\(sc.file) holds \(w.count) weights, expected \(sc.nCodebooks) x \(sc.codebookSize)")
+            }
+            silence = Zonos3SilenceClassifier(weights: w, nCodebooks: sc.nCodebooks, codebookSize: sc.codebookSize,
+                                              threshold: sc.threshold)
+        } else {
+            silence = nil
+        }
     }
 
     /// Accumulate row `row` of table `name` (bf16) into `dst` (fp32).
@@ -176,5 +200,34 @@ struct Zonos3Tables: @unchecked Sendable {
     func copy(_ name: String, row: Int, into dst: UnsafeMutablePointer<Float>) {
         dst.update(repeating: 0, count: dim)
         add(name, row: row, into: dst)
+    }
+}
+
+/// Upstream's codes-only silence classifier of the codec's frames (`zonos3.tts.short_text.ShortCut._is_silent`,
+/// lingua `silence_frames_v1`, int8): a frame is silent when the sum of weights[k][code_k] over its codebooks exceeds
+/// the threshold; a frame holding a code outside the codebook (EOA, padding) is not silent.
+public struct Zonos3SilenceClassifier: Sendable {
+    public let weights: [Int8]          // [nCodebooks, codebookSize]
+    public let nCodebooks: Int
+    public let codebookSize: Int
+    public let threshold: Int
+
+    public init(weights: [Int8], nCodebooks: Int, codebookSize: Int, threshold: Int) {
+        precondition(weights.count == nCodebooks * codebookSize, "silence classifier shape")
+        self.weights = weights
+        self.nCodebooks = nCodebooks
+        self.codebookSize = codebookSize
+        self.threshold = threshold
+    }
+
+    /// `codes`: one undelayed frame (codebook k at index k).
+    public func isSilent(_ codes: [Int32]) -> Bool {
+        var sum = 0
+        for k in 0..<min(nCodebooks, codes.count) {
+            let c = Int(codes[k])
+            guard c >= 0 && c < codebookSize else { return false }
+            sum += Int(weights[k * codebookSize + c])
+        }
+        return sum > threshold
     }
 }
