@@ -7,22 +7,43 @@ decoder — but multilingual (52 languages/dialects, with built-in language ID) 
 available in two small sizes. Pure ASR: unlike Canary there is **no** second
 formatting pass.
 
-> **Status: scaffold.** This directory pins the conversion *contract* (deps, entry
-> points, asset layout) and the Swift runtime (`VoixfulQwen3ASR`) is fully wired to
-> it, but `convert.py` is not yet a finished, verified exporter — no converted
-> Qwen3-ASR `.aimodel` has been produced or published. Until one exists, the two
-> `models.json` entries are `excludeFromDownloads: true` (import a locally-converted
-> asset to run them, exactly as with Cohere). The scoring/size numbers in
-> `models.json` for the 0.6B variant are provisional estimates.
+> **Status: both sizes converted and validated on-device** (M5 Pro, macOS 27,
+> coreai-core 1.0.0 / coreai-torch 0.4.4). Each transcribes `fixtures/sample.wav`
+> correctly through the Swift runtime (`VoixfulQwen3ASR`). Neither `.aimodel` is
+> published to Hugging Face yet, so both `models.json` entries stay
+> `excludeFromDownloads: true`. To run one, convert it locally and import it, as
+> with Cohere.
+
+| Asset | Palette | Size | Warm pass (5.5 s clip) | Fixture |
+|---|---|---|---|---|
+| `qwen3-asr-0.6b-palette4.aimodel` | enc 4-bit / dec 6-bit | 533 MB | **~1.6 s** (encode 0.36 s CPU + prefill 0.09 s + 23 × ~49 ms steps, ANE) | exact |
+| `qwen3-asr-1.7b-palette4.aimodel` | enc 4-bit / dec 6-bit | 1404 MB | **~2.1–2.5 s** (encode ~0.4 s CPU + prefill 0.21 s + 23 × 65–79 ms steps, ANE) | exact |
 
 ## Why this model
 
-- **Multilingual small-tier** — fills Voixful's gap between English-only small
-  models (Nemotron, Parakeet v2, Canary) and the heavier 2B+ multilingual models
-  (Cohere). Qwen3-ASR-1.7B is competitive with top commercial APIs; the 0.6B
-  variant is the family's best accuracy/efficiency trade-off.
-- **SALM architecture** — reuses the same audio-encoder → Qwen3-decoder →
-  KV-cache prefill/step shape the Canary backend already exercises.
+- **Multilingual small tier.** It fills Voixful's gap between the English-only
+  small models (Nemotron, Parakeet v2, Canary) and the heavier 2B+ multilingual
+  models (Cohere). Qwen3-ASR-1.7B is competitive with top commercial APIs, and the
+  0.6B variant is the family's best accuracy/efficiency trade-off.
+- **SALM architecture.** It reuses the audio-encoder → Qwen3-decoder →
+  KV-cache prefill/step shape that the Canary backend already exercises.
+
+## One converter, two sizes
+
+The sizes differ only in width. Every geometry number is read from the checkpoint
+config, both by the exporter (`models.py`) and by the engine (via `qwen3_asr.json`),
+so no code path is size-specific:
+
+| | 0.6B | 1.7B |
+|---|---|---|
+| text `hidden_size` / `intermediate_size` | 1024 / 3072 | 2048 / 6144 |
+| text layers / heads / KV heads / head_dim | 28 / 16 / 8 / 128 | 28 / 16 / 8 / 128 (same) |
+| audio `d_model` / layers / heads / FFN | 896 / 18 / 14 / 3584 | 1024 / 24 / 16 / 4096 |
+| audio `output_dim` (= text hidden) | 1024 | 2048 |
+| tied `embed_tokens` / `lm_head`, vocab | yes, 151936 | yes, 151936 |
+
+The KV cache (`[28, 1, 8, 1024, 128]` fp16, about 59 MB each for K and V) is
+identical across the two sizes. Only the `hidden`-wide embeds and weights grow.
 
 ## `.aimodel` entrypoints (the detection + engine contract)
 
@@ -30,17 +51,17 @@ The Swift engine (`Sources/VoixfulEngine/Qwen3ASR/Qwen3ASREngine.swift`) and the
 backend detector (`step_qwen3` is the classification key) expect:
 
 ```
-encode_<T>(mel [1,128,T] + length)  -> audio_embeds [1, T/8, H]
-embed_<N>(token ids [1,N])          -> embeds                 # prompt/transcript splice
-prefill_asr_<L>(embeds + last_idx)  -> first token            # writes K/V cache states
-step_qwen3(one AR step)                                       # Qwen3 decode (transcription)
+encode_3000(mel [1,128,3000] + length) -> audio_embeds [1, 390, hidden]
+embed_256(token ids [1,256])           -> embeds [1,256,hidden]   # prompt splice
+prefill_asr_448(embeds + last_idx)     -> first token + k_out/v_out (functional)
+step_qwen3(tok, pos; k_cache/v_cache)  -> next token              # one AR step
 ```
 
-The `step_qwen3` name is deliberately distinct from Canary's `step_asr` so the two
-SALM backends are told apart by function signature alone. Bundle `qwen3_asr.json`
-(prompt template ids, eos, window + bucket tables) and `tokens.json` (id → base64
-bytes for host detokenize) **inside** the `.aimodel` dir so the asset is
-self-contained.
+The `step_qwen3` name is deliberately distinct from Canary's `step_asr`, so the two
+SALM backends are told apart by function signature alone. `qwen3_asr.json` (model
+id, prompt template ids, eos, geometry, window + bucket table) and `tokens.json`
+(id → base64 bytes for host detokenize) are bundled **inside** the `.aimodel` dir,
+so the asset is self-contained.
 
 ## Setup
 
@@ -48,47 +69,109 @@ Standalone, like the other convert dirs — **do not share a venv**.
 
 ```sh
 uv venv -p 3.12 .venv
-source .venv/bin/activate
-uv pip install -e .                      # transformers + the pre-release coreai wheels
-uv pip install --pre coreai-opt          # required for the --quantize path
+source .venv/bin/activate                # must be ACTIVE: coreai_opt JIT-builds a
+                                         # C++ ext and needs `ninja` on PATH
+uv pip install -e .                      # qwen-asr (pins transformers 4.57.6), torch<2.14, coreai-torch, ninja
+uv pip install --pre "coreai-opt>=0.2.1" # required for the --quantize path
 uv pip install "pydantic>=2.6,<2.10"
 ```
+
+`reference.py` imports Qwen's `qwen_asr` package to register the checkpoint's
+`thinker.*` config/model/processor with `Auto*`. Stock transformers cannot load the
+published checkpoints.
 
 ## Convert
 
 ```sh
-python -m qwen3_asr_convert.convert --model Qwen/Qwen3-ASR-0.6B \
-    --output qwen3-asr-0.6b-palette4.aimodel \
-    [--windows 1000,2000,4000] [--quantize none|palette4|palette6] \
-    [--check-wav path.wav]
+# 0.6B (the default --model)
+python -m qwen3_asr_convert.convert \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-palette4.aimodel \
+    --quantize palette4 --check-wav ../../fixtures/sample.wav
+
+# 1.7B
+python -m qwen3_asr_convert.convert --model Qwen/Qwen3-ASR-1.7B \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-palette4.aimodel \
+    --quantize palette4
 ```
 
-## Compute placement & accuracy (measured, M-series)
+Options: `--windows 3000` (one fixed 30 s Whisper window),
+`--quantize none|palette4|palette6` (audio encoder), and
+`--decoder-quantize auto|none|palette4|palette6`. With `auto`, palette4 is floored
+at palette6 for the decoder; see below.
 
-The converted asset is numerically correct — on-device it transcribes the fixture
-**exactly** on the **CPU** compute unit. On **ANE/GPU** the fp16 compute flips
-argmax on ambiguous tokens (measured: *"a test of the speech"* → *"the death of
-the"*). This is an fp16-**compute** effect, not weight quantization: CPU runs the
-same palette weights and is exact.
+Write each build to a **new** path. Overwriting an `.aimodel` in place leaves a
+stale `~/Library/Caches/coreai-cache` specialization (ENOENT or garbage decode).
 
-Isolation done during bring-up: keeping the tied `embed_tokens`/`lm_head`/`norm`
-at full precision (palettizing only the 28 decoder layers) did **not** change the
-ANE result — so the fp16 sensitivity is upstream, in the **audio encoder**, not
-the logit head: feeding CPU-computed audio embeds to the ANE decoder transcribes
-the fixture exactly. (The head-fp16 variant only inflated the asset 532 MB →
-1.0 GB for no accuracy gain, so it was reverted.)
+**Resources (1.7B, measured):** about 6.5 min wall time with an 18.5 GB peak RSS
+without `--check-wav`. The 0.6B also takes about 6.3 min, but **with** `--check-wav` it peaked at 48.9 GB RSS.
+`--check-wav` runs the palettized model eagerly in torch as a self-check. That is
+workable for the 0.6B (it reproduces the reference transcript), but on the 1.7B it ran past 60 GB of RSS + swap on a 64 GB
+machine and had to be killed. For the 1.7B, skip it and validate on-device instead
+(`voixful transcribe`, or the gated `BackendIntegrationTests/testQwen3ASRTranscribes`).
 
-**The Swift engine implements the split** (`Qwen3ASREngine` specializes the asset
-twice — encoder instance + decoder instance): the **default is encode→CPU,
-decode→ANE**, which is both correct and the fastest correct placement. Override
-per instance with `VOIXFUL_COMPUTE` (encoder) and `VOIXFUL_COMPUTE_DECODE`
-(decoder); if they resolve to the same unit the two instances coalesce.
+## Palette scheme: 4-bit encoder, 6-bit decoder (both sizes)
 
-Timings (release, 5.5 s clip): mel 3 ms + encode **CPU 0.38 s** + decode **ANE
-2.36 s** ≈ **2.75 s** and correct. (encode ANE ≈ 1.3 s but wrong; decode CPU ≈
-3.9 s, decode GPU ≈ 2.37 s — both correct.) The remaining decode cost is the
-per-token AR dispatch floor; a `step_qwen3_x4`-style unroll (Cohere's `decode_x4`)
-is the next speed lever and would need matching exporter + engine work.
+Measured with the torch reference path (`fixtures/sample.wav`):
+
+| 1.7B variant | transcript |
+|---|---|
+| fp32 | "The quick brown fox … This is **the** test of the speech recognition system." |
+| enc palette4 + dec fp32 | "The quick brown fox … This is **a** test of the speech recognition system." |
+| enc palette4 + dec **palette4** | **collapses**: emits `.\n` until the token cap |
+| enc palette4 + dec palette6 (shipped) | "The quick brown fox jumps over the lazy dog. This is a test of the speech recognition system." (on-device) |
+
+The 4-bit decoder collapse is **not** a small-model artifact. The 0.6B and the 1.7B
+decoders both fail at 4-bit, so `--decoder-quantize auto` floors the decoder at
+palette6 for both sizes. Keeping the tied `embed_tokens`/`lm_head` at full precision
+was tried on the 0.6B. It did not fix the ANE accuracy issue (that one is an fp16
+encoder-compute effect, below) and doubled the asset, so it is not used.
+
+## Compute placement & accuracy (measured, M5 Pro)
+
+The engine specializes the asset twice (an encoder instance and a decoder instance;
+Core AI has no per-function options API). The **default is encode→CPU,
+decode→ANE**. Override with `VOIXFUL_COMPUTE` (encoder) and
+`VOIXFUL_COMPUTE_DECODE` (decoder). If both resolve to the same unit, the two
+instances coalesce.
+
+**1.7B** (warm second pass in one process, release build, `QWEN3_TRACE=1`):
+
+| encode / decode | encode | prefill | per step | warm pass | transcript |
+|---|---|---|---|---|---|
+| **CPU / ANE (default)** | 0.39–0.42 s | 0.21 s | 65–79 ms | **2.11–2.46 s** | exact |
+| CPU / GPU | 0.38–0.43 s | 0.21–0.26 s | 66–80 ms | 2.11–2.29 s | exact |
+| CPU / CPU | 0.39–0.48 s | 0.81 s | 179–182 ms | 5.32–5.47 s | exact |
+| ANE / ANE, GPU / GPU, ANE / CPU | 74 ms warm (but ~4 s on a cold process) | — | — | — | **empty** (language tag, then EOS) |
+
+- **The encoder must stay on CPU.** On ANE/GPU, fp16 compute in the 24-layer audio
+  tower is worse than on the 0.6B. The 0.6B only flipped a few words; on the 1.7B
+  the transcript disappears entirely. (Warm ANE encode is fast, 53–74 ms, so the
+  ~0.4 s CPU encode is purely an accuracy cost.)
+- **Decode on ANE vs. GPU is a wash.** The two were within run-to-run noise on a
+  machine shared with two other converters. ANE stays the default: it matches the
+  0.6B and leaves the GPU free. CPU decode is about 2.3× slower.
+- A single-shot CLI run reports a larger `asr=` figure (about 5 s) because it pays
+  the decode functions' one-time `loadFunction` on every process. The warm number
+  above is the per-utterance cost in a long-lived session (`prepare()` prewarm hides
+  the load).
+- The first pass after a cleared `coreai-cache` re-specializes (tens of seconds on
+  ANE). It is one-time.
+
+**0.6B** (same method, reconverted 2026-12 with this exporter as a regression check):
+
+| encode / decode | encode | prefill | per step | warm pass | transcript |
+|---|---|---|---|---|---|
+| **CPU / ANE (default)** | 0.36 s | 0.09 s | 49 ms | **1.58 s** | exact |
+| CPU / GPU | 0.34 s | 0.09 s | 49 ms | 1.56 s | exact |
+| CPU / CPU | 0.33 s | 0.32 s | 146 ms | 3.99 s | exact |
+| ANE / ANE | 0.05 s | 0.08 s | 48 ms | 1.20 s | **wrong**: "This is *the death of the* recognition system." |
+
+The 0.6B's earlier figure of about 2.75 s for a single-shot CLI run included the
+one-time function load. The warm session-style pass is about 1.6 s.
+
+The remaining decode cost is the per-token AR dispatch floor (about 70–80 ms/step
+on the 1.7B). A `step_qwen3_x4`-style unroll (like Cohere's `decode_x4`) is the
+next speed lever and would need matching exporter + engine work.
 
 ## License
 

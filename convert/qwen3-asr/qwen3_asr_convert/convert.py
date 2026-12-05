@@ -1,7 +1,7 @@
 """Qwen3-ASR (SALM: audio encoder + Qwen3 decoder) -> single Core AI .aimodel.
 
 Functions emitted:
-  encode_<W>        : mel [1,128,W] + length -> audio_embeds [1, (W//100)*13, 1024]
+  encode_<W>        : mel [1,128,W] + length -> audio_embeds [1, (W//100)*13, hidden]
   embed_256         : token ids [1,256] -> embeds (prompt/audio/post splice)
   prefill_asr_<L>   : embeds+last_idx -> first token; writes K/V cache states
   step_qwen3        : one AR step (Qwen3 decoder — transcription)
@@ -10,14 +10,22 @@ Bundled in the asset dir: qwen3_asr.json (geometry + prompt ids + window table)
 + tokens.json (id -> base64 bytes for host detokenize).
 
 Usage:
-  python -m qwen3_asr_convert.convert --output qwen3-asr-0.6b-palette4.aimodel \
-      [--windows 3000] [--quantize none|palette4|palette6] [--check-wav path.wav]
+  python -m qwen3_asr_convert.convert --model Qwen/Qwen3-ASR-1.7B \
+      --output qwen3-asr-1.7b-palette4.aimodel \
+      [--windows 3000] [--quantize none|palette4|palette6] \
+      [--decoder-quantize auto|none|palette4|palette6] [--check-wav path.wav]
+
+One converter serves both sizes: every geometry number (text hidden 1024/2048,
+audio d_model 896/1024, audio layers 18/24, audio output_dim 1024/2048, FFN
+widths) is read from the checkpoint config; the 28-layer / 16-head / 8-KV /
+head_dim-128 Qwen3 decoder shape is shared by both.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import gc
 import json
 from pathlib import Path
 
@@ -38,7 +46,7 @@ from .models import (
 )
 from .reference import EOS, MODEL_ID, load_model
 
-DEFAULT_OUTPUT = "./qwen3-asr-0.6b.aimodel"
+DEFAULT_OUTPUT = None  # derived from --model + --quantize when omitted
 # Qwen3-ASR's WhisperFeatureExtractor pads to 30 s (3000 mel frames); the audio
 # tower's max_source_positions is 1500. A single 30 s window covers every clip
 # up to the model's trained horizon (host segments longer audio).
@@ -163,18 +171,29 @@ def _clean(text: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="qwen3-asr-convert")
+    parser.add_argument("--model", default=MODEL_ID,
+                        help="HF repo id: Qwen/Qwen3-ASR-0.6B (default) or Qwen/Qwen3-ASR-1.7B")
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
     parser.add_argument("--windows", default=",".join(str(w) for w in DEFAULT_WINDOWS))
     parser.add_argument("--quantize", choices=["none", "palette4", "palette6"], default="palette4")
+    parser.add_argument(
+        "--decoder-quantize", choices=["auto", "none", "palette4", "palette6"], default="auto",
+        help="decoder palette (only when --quantize != none); 'auto' floors palette4 "
+             "at palette6 (both the 0.6B and 1.7B decoders collapse at 4-bit) and "
+             "otherwise follows --quantize")
     parser.add_argument("--check-wav", default=None)
     args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = f"./{args.model.split('/')[-1].lower()}-{args.quantize}.aimodel"
     output_path = Path(args.output).expanduser()
     windows = sorted({int(w) for w in args.windows.split(",")})
     for w in windows:
         assert w % 100 == 0, f"window {w} must be a multiple of 100 mel frames"
 
-    model, processor = load_model()
+    model, processor = load_model(args.model)
     mods = extract_modules(model, processor)
+    del model  # mods hold everything export needs; drop the top-level ref so the
+               # fp32 originals can be freed once palettized (1.7B: ~8 GB fp32)
     tok = mods["tokenizer"]
     text_lm = mods["text_lm"]
     hidden = text_lm.config.hidden_size
@@ -191,8 +210,9 @@ def main(argv: list[str] | None = None) -> int:
             (torch.zeros(1, enc_full.n_mels, windows[-1]), torch.tensor([windows[-1]], dtype=torch.int32)),
             args.quantize)
         print(f"palettized audio encoder ({args.quantize})")
-        # The 0.6B Qwen3 decoder is small: 4-bit palettization collapses its
-        # transcription (emits the language tag, then nothing). 6-bit survives —
+        # 4-bit palettization collapses the Qwen3 decoder's transcription on BOTH
+        # sizes (0.6B: language tag then nothing; 1.7B: "." until the cap — so it
+        # is not a small-model artifact). 6-bit survives on both —
         # same asymmetry Canary hit (audio/ASR path is more fragile at 4-bit than
         # the encoder). Encoder stays at the requested level; decoder floors at 6.
         # NOTE (measured): keeping the tied embed/lm_head/norm at full precision
@@ -201,9 +221,15 @@ def main(argv: list[str] | None = None) -> int:
         # layers, not logit-head quantization (CPU with the same palette weights
         # is exact). So we keep the lean whole-decoder palette6 asset; ANE accuracy
         # is a compute-placement concern (see convert/qwen3-asr/README.md).
-        dec_kind = "palette6" if args.quantize == "palette4" else args.quantize
-        text_lm = _palettize(text_lm, (torch.zeros(1, 8, dtype=torch.int64),), dec_kind)
+        if args.decoder_quantize == "auto":
+            dec_kind = "palette6" if args.quantize == "palette4" else args.quantize
+        else:
+            dec_kind = args.decoder_quantize
+        if dec_kind != "none":
+            text_lm = _palettize(text_lm, (torch.zeros(1, 8, dtype=torch.int64),), dec_kind)
         print(f"palettized text decoder ({dec_kind})")
+        mods["text_lm"] = text_lm   # release the fp32 decoder if the palettizer copied
+        gc.collect()
 
         if args.check_wav:
             mel = _mel(processor, args.check_wav, windows[-1])
@@ -220,7 +246,10 @@ def main(argv: list[str] | None = None) -> int:
             bucket = _asr_bucket(windows[-1], overhead)
             pf = QwenPrefillForCoreAI(text_lm, bucket).eval()
             st = QwenStepForCoreAI(text_lm).eval()
-            ids = _generate(pf, st, pemb, P, bucket, hidden)
+            # Eager torch on palettized weights is slow and memory-hungry (1.7B
+            # thrashed a 64 GB box at the default 256-token budget); the fixture
+            # is ~25 tokens, so a collapse shows well within 96.
+            ids = _generate(pf, st, pemb, P, bucket, hidden, max_new=96)
             text = _clean(tok.decode(ids))
             print(f"post-palettize ASR self-check: {text!r}")
             assert len(text.split()) >= 3, "palettized ASR collapsed — aborting"
@@ -273,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
 
     (output_path / "qwen3_asr.json").write_text(json.dumps({
         "format": 1,
-        "model_id": MODEL_ID,
+        "model_id": args.model,
         "eos_id": EOS,
         # Qwen3-ASR decodes "language <Lang><asr_text><transcript>"; the host skips
         # generated tokens up to and including this id, then detokenizes the rest.

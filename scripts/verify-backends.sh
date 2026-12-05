@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify the voixful CLI end-to-end across the model architectures whose assets
 # are present (Nemotron streaming RNN-T, Parakeet full-context TDT, Cohere AED,
-# Granite NAR, Canary-Qwen SALM).
+# Granite NAR, Canary-Qwen and Qwen3-ASR SALM, Whisper).
 #
 # Usage:
 #   scripts/verify-backends.sh [MODELS_DIR]
@@ -69,8 +69,8 @@ run "granite"            "$GRANITE"  "quick brown fox"
 run "turboctc"           "$TURBOCTC" "quick brown fox"
 run "canary-qwen"        "$CANARY"   "quick brown fox"
 run "whisper"            "$WHISPER"  "quick brown fox"
-run "qwen3-asr 0.6b"     "$QWEN3_06" "quick brown fox"
-run "qwen3-asr 1.7b"     "$QWEN3_17" "quick brown fox"
+run "qwen3-asr 0.6b"     "$QWEN3_06" "test of the speech recognition"
+run "qwen3-asr 1.7b"     "$QWEN3_17" "test of the speech recognition"
 run "granite-speech-5"   "$GRANITE5" "quick brown fox"
 
 echo ""

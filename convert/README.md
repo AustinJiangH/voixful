@@ -31,9 +31,9 @@ convert/
 ├── granite-speech-5/        ← Granite Speech 5.0 2B (SALM: conformer + Q-Former + Granite LLM)
 │   ├── pyproject.toml · README.md
 │   └── granite5_convert/     ← convert.py / export.py / models.py / pipeline.py / parity.py / reference.py
-├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3) — scaffold
+├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3)
 │   ├── pyproject.toml · README.md
-│   └── qwen3_asr_convert/    ← convert.py (scaffold; contract pinned, export TBD)
+│   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; enc palette4 + dec palette6)
 └── whisper/                  ← OpenAI Whisper (attention encoder-decoder)
     ├── pyproject.toml · README.md
     └── whisper_convert/      ← convert.py / extract.py / export.py / models.py
