@@ -51,6 +51,28 @@ final class Zonos3PlanTests: XCTestCase {
         XCTAssertEqual(Zonos3Text.sentences("Apples, pears etc. and more. Fine."), ["Apples, pears etc. and more.", "Fine."])
     }
 
+    /// Second-review cases: inner-period words are abbreviations only when every part is 1–2 letters, ordinary words
+    /// are not abbreviations, and a word with a capital inside starts a sentence.
+    func testSentencesDoNotOverMerge() {
+        XCTAssertEqual(Zonos3Text.sentences("Email me at a.b@c.org. Done."), ["Email me at a.b@c.org.", "Done."])
+        XCTAssertEqual(Zonos3Text.sentences("Version 2.0 shipped. iPhone sales rose."),
+                       ["Version 2.0 shipped.", "iPhone sales rose."])
+        XCTAssertEqual(Zonos3Text.sentences("Fuimos al mar. Luego comimos."), ["Fuimos al mar.", "Luego comimos."])
+        XCTAssertEqual(Zonos3Text.sentences("Il est. Oui."), ["Il est.", "Oui."])
+        XCTAssertEqual(Zonos3Text.sentences("We shipped 2.0. Then it broke."), ["We shipped 2.0.", "Then it broke."])
+        XCTAssertEqual(Zonos3Text.sentences("Il en a sept. Moi aussi."), ["Il en a sept.", "Moi aussi."])
+        XCTAssertEqual(Zonos3Text.sentences("Vimos un ave. Era azul."), ["Vimos un ave.", "Era azul."])
+        // still abbreviations: short-part inner periods, and number-only ones before a number
+        XCTAssertEqual(Zonos3Text.sentences("She has a Ph.D. In physics too."), ["She has a Ph.D. In physics too."])
+        XCTAssertEqual(Zonos3Text.sentences("Wir kommen z.B. Morgen. Gut."), ["Wir kommen z.B. Morgen.", "Gut."])
+        XCTAssertEqual(Zonos3Text.sentences("It opened on Mar. 5 in Rome. Good."), ["It opened on Mar. 5 in Rome.", "Good."])
+        XCTAssertEqual(Zonos3Text.sentences("Pi is about 3.14159. Close enough."), ["Pi is about 3.14159.", "Close enough."])
+        // no text is lost by any split
+        for t in ["Email me at a.b@c.org. Done.", "Version 2.0 shipped. iPhone sales rose."] {
+            XCTAssertEqual(Zonos3Text.sentences(t).joined(separator: " "), t)
+        }
+    }
+
     func testSentencesHandleCJKAndOtherScripts() {
         XCTAssertEqual(Zonos3Text.sentences("今天天气很好。我们去公园吧！你来吗？"), ["今天天气很好。", "我们去公园吧！", "你来吗？"])
         XCTAssertEqual(Zonos3Text.sentences("「行こう。」と彼は言った。"), ["「行こう。」", "と彼は言った。"])
@@ -87,6 +109,18 @@ final class Zonos3PlanTests: XCTestCase {
         XCTAssertEqual(Zonos3Text.plan("The library opens at nine.\n\nMost visitors\nread newspapers there.",
                                        maxTokens: 160, tokens: tokens),
                        ["The library opens at nine.", "Most visitors read newspapers there."])
+    }
+
+    func testUnspeakablePiecesMergeAndAreDetected() {
+        let tokens: (String) -> Int = { $0.split(separator: " ").count }
+        XCTAssertFalse(Zonos3Text.hasSpeakableContent("…"))
+        XCTAssertFalse(Zonos3Text.hasSpeakableContent(" ?! -- … ** "))
+        XCTAssertTrue(Zonos3Text.hasSpeakableContent("… 5"))
+        XCTAssertTrue(Zonos3Text.hasSpeakableContent("好。"))
+        let dashes = "-- -- -- -- -- -- !!!"
+        XCTAssertEqual(Zonos3Text.plan("The library opens at nine. \(dashes) Most visitors read there.",
+                                       maxTokens: 160, tokens: tokens),
+                       ["The library opens at nine.", "\(dashes) Most visitors read there."])
     }
 
     func testPlanDoesNotMergePastTheTokenLimit() {
@@ -208,31 +242,125 @@ final class Zonos3PlanTests: XCTestCase {
         XCTAssertEqual(run(&dud, rows: Array(silent.prefix(5)) + eoa).stop, .noSpeech)
     }
 
-    func testFreshSegmentStateResetsEverything() {
-        let rows = (0..<80).map(row)
-        func take() -> ([Int], [[Int32]]?, Int, [Float]) {
-            var s = Zonos3SegmentState(prefillRows: prefill(), plan: plan(), nCodebooks: 10, eoaID: 4096,
-                                       lengthCap: 60, budget: 1000)
-            let (chunks, _) = run(&s, rows: rows)
-            let rest = s.finish()
-            let decoded = chunks.reduce(0, +) + (rest?.count ?? 0)
-            // the plan drops the 3 prefill frames' samples, then caps the flushed tail at the last emitted frame
-            let out = s.out([Float](repeating: 1, count: decoded * 2940))
-            return (chunks, rest, decoded, s.plan.flushCap([Float](repeating: 1, count: 10_000)) + out)
-        }
-        let a = take(), b = take()
-        XCTAssertEqual(a.0, b.0)
-        XCTAssertEqual(a.1, b.1)
-        XCTAssertEqual(a.2, b.2)
-        XCTAssertEqual(a.3.count, b.3.count)
-        // 60 rows -> 51 complete generated frames + the 3 prefill frames decoded; prefill samples dropped
-        XCTAssertEqual(a.2, 3 + 60 - 9)
-        XCTAssertEqual(a.3.count, (60 - 9) * 2940)                          // flushCap: nothing past the last frame
-        var s = Zonos3SegmentState(prefillRows: prefill(), plan: plan(), nCodebooks: 10, eoaID: 4096, lengthCap: 60,
-                                   budget: 1000)
-        _ = run(&s, rows: rows)
-        _ = s.finish()
+    func testSegmentResetRestoresTheFreshState() {
+        // 20 silent frames, speech, an EOA at row 50: dirties rows, onset, EOS, countdown, classifier and plan
+        var rows: [[Int32]] = (0..<20).map { i in [Int32(i)] + (1..<10).map { _ in 7 } }
+        rows += (20..<50).map { i in [Int32(500 + i)] + (1..<10).map { _ in 7 } }
+        rows.append([4096] + (1..<10).map { _ in 7 })
+        rows += (0..<12).map { _ in [Int32(900)] + (1..<10).map { _ in 7 } }
+        let fresh = Zonos3SegmentState(prefillRows: prefill(), plan: plan(), nCodebooks: 10, eoaID: 4096,
+                                       lengthCap: 500, budget: 1000, classifier: classifier(), leadInLimit: 30)
+        var s = fresh
+        let first = run(&s, rows: rows)
+        XCTAssertEqual(first.stop, .endOfAudio)
+        XCTAssertEqual(s.onsetFrame, 20)
+        XCTAssertEqual(s.eosFrame, 50)
+        let firstRest = s.finish()
+        XCTAssertNotEqual(s, fresh, "the take changed the state")
+        s.reset()
+        XCTAssertEqual(s, fresh, "reset restores every field, the decode plan included")
+        XCTAssertNil(s.onsetFrame)
+        XCTAssertNil(s.eosFrame)
+        XCTAssertEqual(s.generated, 0)
+        // and a take after the reset behaves exactly like the first one
+        let second = run(&s, rows: rows)
+        XCTAssertEqual(second.chunks, first.chunks)
+        XCTAssertEqual(second.stop, first.stop)
+        XCTAssertEqual(s.finish(), firstRest)
         XCTAssertNil(s.finish(), "a finished take has nothing left to decode")
+    }
+
+    /// The length cap / budget must not cut the post-EOS countdown: every frame up to the EOS is decoded.
+    func testCountdownFinishesBeforeTheCapOrBudgetApplies() {
+        var rows = (0..<20).map(row)
+        rows.append([4096] + (1..<10).map { Int32($0) })                   // EOA at row 20 -> frame 20
+        rows += (21..<60).map(row)
+        for (cap, budget) in [(25, 1000), (1000, 25), (21, 21)] {
+            var s = Zonos3SegmentState(prefillRows: prefill(), plan: plan(), nCodebooks: 10, eoaID: 4096,
+                                       lengthCap: cap, budget: budget)
+            let (chunks, stop) = run(&s, rows: rows)
+            XCTAssertEqual(stop, .endOfAudio, "cap \(cap) budget \(budget)")
+            XCTAssertEqual(s.generated, 21 + 10, "the whole 11-row countdown ran")
+            let decoded = chunks.reduce(0, +) + (s.finish()?.count ?? 0)
+            XCTAssertEqual(decoded, 3 + 20, "prefill + every generated frame before the EOS")
+        }
+        // without an EOS the cap still stops at the cap
+        var capped = Zonos3SegmentState(prefillRows: prefill(), plan: plan(), nCodebooks: 10, eoaID: 4096,
+                                        lengthCap: 25, budget: 1000)
+        XCTAssertEqual(run(&capped, rows: (0..<60).map(row)).stop, .lengthCap)
+        XCTAssertEqual(capped.generated, 25)
+    }
+
+    // MARK: takes (retry / hold) through the runner, with injected rows
+
+    /// Rows for a scripted take: `silent` silent frames, then `speech` voiced ones, then (if `eoa`) an EOA row and
+    /// its tail; codebook 0 carries the classifier's signal.
+    private func script(silent: Int, speech: Int, eoa: Bool) -> [[Int32]] {
+        var r: [[Int32]] = (0..<silent).map { i in [Int32(i % 100)] + (1..<10).map { _ in 7 } }
+        r += (0..<speech).map { i in [Int32(500 + i)] + (1..<10).map { _ in 7 } }
+        if eoa { r.append([4096] + (1..<10).map { _ in 7 }) }
+        r += (0..<40).map { _ in [Int32(900)] + (1..<10).map { _ in 7 } }
+        return r
+    }
+
+    private struct TakeRun {
+        var outcome: Zonos3SegmentRunner.Outcome
+        var begun: [Int]
+        var emitted: [Float]
+        var rowsAtFirstEmit: [Int: Int]       // attempt -> rows pushed when its first audio was emitted
+    }
+
+    /// Run the segment runner over scripted takes; each take's decoded audio is a constant marking its attempt
+    /// (0.9 + 0.01 × attempt), loud enough to open the amplitude gate at once.
+    private func runTakes(_ takes: [[[Int32]]], leadIn: Int = 30, cap: Int = 200) async throws -> TakeRun {
+        let seg = Zonos3SegmentState(prefillRows: prefill(), plan: plan(), nCodebooks: 10, eoaID: 4096,
+                                     lengthCap: cap, budget: 1000, classifier: classifier(), leadInLimit: leadIn)
+        var attempt = -1, index = 0
+        var begun: [Int] = [], emitted: [Float] = [], firstEmit: [Int: Int] = [:]
+        let outcome = try await Zonos3SegmentRunner.run(
+            segment: seg, maxRetries: 2, trimLeadIn: true,
+            begin: { a in attempt = a; index = 0; begun.append(a) },
+            nextRow: { defer { index += 1 }; return takes[attempt][index] },
+            advance: { _ in },
+            decode: { frames in [Float](repeating: 0.9 + 0.01 * Float(attempt), count: frames.count * 2940) },
+            flush: { [Float](repeating: 0.9 + 0.01 * Float(attempt), count: 1000) },
+            emit: { pcm in
+                if firstEmit[attempt] == nil { firstEmit[attempt] = index }
+                emitted += pcm
+            })
+        return TakeRun(outcome: outcome, begun: begun, emitted: emitted, rowsAtFirstEmit: firstEmit)
+    }
+
+    func testRunnerRetriesASpeechlessTakeAndPlaysOnlyTheAcceptedOne() async throws {
+        // take 0: silent past the lead-in limit (its decoded audio is loud noise); take 1: speech after 20 silent
+        // frames, then end-of-audio
+        let r = try await runTakes([script(silent: 60, speech: 0, eoa: false), script(silent: 20, speech: 30, eoa: true)])
+        XCTAssertEqual(r.begun, [0, 1])
+        XCTAssertEqual(r.outcome.takes.map(\.stop), [.noSpeech, .endOfAudio])
+        XCTAssertEqual(r.outcome.takes[1].onsetFrame, 20)
+        XCTAssertFalse(r.emitted.isEmpty)
+        XCTAssertTrue(r.emitted.allSatisfy { abs($0 - 0.91) < 1e-6 }, "only the accepted take is audible")
+        XCTAssertNil(r.rowsAtFirstEmit[0], "the rejected take emitted nothing")
+        // held until the onset frame (20) was classified: frame 20 is complete once row 29 is generated
+        XCTAssertGreaterThanOrEqual(r.rowsAtFirstEmit[1] ?? 0, 30)
+    }
+
+    func testRunnerRejectsEveryTakeWithoutEmitting() async throws {
+        let quiet = script(silent: 60, speech: 0, eoa: false)
+        let endsSilent = script(silent: 8, speech: 0, eoa: true)
+        let r = try await runTakes([quiet, endsSilent, quiet])
+        XCTAssertEqual(r.begun, [0, 1, 2], "maxRetries 2: three takes")
+        XCTAssertEqual(r.outcome.stop, .noSpeech)
+        XCTAssertEqual(r.outcome.takes.map(\.stop), [.noSpeech, .noSpeech, .noSpeech])
+        XCTAssertTrue(r.emitted.isEmpty, "no rejected take is ever audible")
+    }
+
+    func testRunnerAcceptsTheFirstTakeWithSpeech() async throws {
+        let r = try await runTakes([script(silent: 2, speech: 40, eoa: true), script(silent: 60, speech: 0, eoa: false)])
+        XCTAssertEqual(r.begun, [0])
+        XCTAssertEqual(r.outcome.takes.map(\.stop), [.endOfAudio])
+        // everything decoded for the take comes out: (prefill dropped) 42 frames before the EOS + the capped flush
+        XCTAssertEqual(r.emitted.count, 42 * 2940)
     }
 
     func testLeadInGateTrimsSilenceAndKeepsSpeech() {
@@ -354,6 +482,62 @@ final class Zonos3PlanTests: XCTestCase {
         }
     }
 
+    func testRateOneMapsToTheMiddleBucket() {
+        // 29 quantile edges -> 30 buckets; rate 1.0 = the median edge -> bucket 15, the upper middle bucket
+        let edges: [Double] = (0..<29).map { 6.5 + Double($0) * 0.8 }
+        XCTAssertEqual(Zonos3Synthesizer.typicalBytesPerSecond(edges: edges), edges[14])
+        XCTAssertEqual(Zonos3Synthesizer.rateBucket(for: 1, edges: edges), 15)
+        XCTAssertLessThan(Zonos3Synthesizer.rateBucket(for: 0.8, edges: edges), 15)
+        XCTAssertGreaterThan(Zonos3Synthesizer.rateBucket(for: 1.25, edges: edges), 15)
+        XCTAssertEqual(Zonos3Synthesizer.rateBucket(for: 0.01, edges: edges), 0)
+        XCTAssertEqual(Zonos3Synthesizer.rateBucket(for: 100, edges: edges), 29)
+        // options are usable as dictionary keys
+        let a = SynthesisOptions(seed: 1, rate: 1), b = SynthesisOptions(seed: 1, rate: 1)
+        XCTAssertEqual(Set([a, b]).count, 1)
+    }
+
+    /// An asset converted before the silence classifier was bundled is refused at load with a clear message.
+    func testAssetWithoutSilenceClassifierIsRefused() throws {
+        var cfg: [String: Any] = [
+            "format": 1, "sample_rate": 44100, "hop": 2940, "n_codebooks": 10, "audio_vocab": 4098,
+            "codebook_size": 4096, "eoa_id": 4096, "audio_pad_id": 4097, "text_pad_id": 8196,
+            "text": ["bos": 2, "eos": 3, "offset": 4, "tokenizer": "tokenizer.json"],
+            "dim": 1024, "max_seq": 1536, "max_frames": 1024, "prefill_blocks": [32, 8],
+            "decode_buckets": [15, 8, 4, 2, 1], "mask_neg": -30000.0, "rope_theta": 10000.0,
+            "state": ["conv": [9, 1536, 3], "gdn": [9, 4, 128, 128], "kv": [2, 1536, 4, 32]], "lm_dtype": "fp16",
+            "embeddings": ["file": "embeddings.bin", "dtype": "bfloat16", "tables": [] as [Any]],
+            "voices_file": "voices.bin",
+            "voices": [["name": "Wyatt", "language": "en", "style": "American", "gender": "male", "group": "English"]],
+            "conditions": ["names": ["speaking_rate"], "bucket_counts": [30], "edges": ["speaking_rate": [6.5]]],
+            "silence_frame": Self.silence, "silence_prefill_frames": 3,
+            "sampling": ["temperature": 0.75, "topk": 80, "top_p": 0.69, "min_p": 0.0, "repetition_penalty": 2.4,
+                         "repetition_window": 96, "repetition_codebooks": 6],
+            "codec": ["file": "codec.bin", "n_ffts": [736, 2208], "head_hop": 184, "max_log_magnitude": 4.6,
+                      "mixer_taps": 127, "resampler": ["orig": 736, "new": 441, "width": 6, "kernel": [441, 16]],
+                      "head_frames_per_code": 16, "sem_hist": [1], "head_hist": [1], "kv": [] as [Any],
+                      "headroom_db": 3.0, "output_limit_dbfs": -1.0, "stream_first_chunk": 1, "stream_chunk": 15],
+            "languages": [["code": "en_us", "label": "US English", "speech": "en"]],
+        ]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("zonos3-old-\(UUID().uuidString).aimodel")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func write() throws {
+            try JSONSerialization.data(withJSONObject: cfg).write(to: dir.appendingPathComponent("zonos3.json"))
+        }
+        try write()
+        XCTAssertThrowsError(try Zonos3Config.load(modelURL: dir)) { e in
+            XCTAssertTrue(e is Zonos3OutdatedAssetError, "\(e)")
+            XCTAssertTrue("\(e)".contains("predates the silence classifier; re-convert with convert/zonos3-mini"), "\(e)")
+        }
+        XCTAssertThrowsError(try Zonos3Synthesizer.voices(modelURL: dir)) { e in
+            XCTAssertEqual((e as? SynthesisError)?.code, .unsupportedModel)
+        }
+        // the same sidecar with the classifier loads
+        cfg["silence_classifier"] = ["file": "silence.bin", "n_codebooks": 10, "codebook_size": 4096, "threshold": 102]
+        try write()
+        XCTAssertEqual(try Zonos3Config.load(modelURL: dir).silenceClassifier?.threshold, 102)
+    }
+
     func testOptionValidation() {
         XCTAssertNoThrow(try SynthesisOptions(temperature: 0, rate: 1).validate())
         XCTAssertNoThrow(try SynthesisOptions().validate())
@@ -371,6 +555,14 @@ final class Zonos3PlanTests: XCTestCase {
         let inc = Zonos3IncompleteError(segment: 0, segments: 2, frames: 1024, text: "x")
         XCTAssertEqual((Zonos3Synthesizer.map(inc) as? SynthesisError)?.code, .incomplete)
         XCTAssertTrue(inc.description.contains("1 of 2"))
+        let dud = Zonos3NoSpeechError(segment: 1, segments: 3, takes: 3, text: "Okay then.")
+        let mapped = Zonos3Synthesizer.map(dud) as? SynthesisError
+        XCTAssertEqual(mapped?.code, .noSpeech)
+        XCTAssertTrue(mapped?.message.contains("\"Okay then.\"") ?? false, mapped?.message ?? "")
+        XCTAssertTrue(Zonos3NoSpeechError(segment: 0, segments: 1, takes: 0, text: "…").description
+            .contains("no letters or digits"))
+        XCTAssertEqual((Zonos3Synthesizer.map(Zonos3OutdatedAssetError(message: "old")) as? SynthesisError)?.code,
+                       .unsupportedModel)
         XCTAssertEqual((Zonos3Synthesizer.map(ASRError.invalidInput("bad")) as? SynthesisError)?.code, .invalidOption)
         XCTAssertTrue(Zonos3Synthesizer.map(CancellationError()) is CancellationError)
     }
@@ -384,8 +576,9 @@ final class Zonos3PlanTests: XCTestCase {
         let (defaults, none) = try Zonos3Synthesizer.resolve(options: .init(), zonos: .init(), config: cfg)
         XCTAssertEqual(defaults, Zonos3SamplingParams.upstream)
         XCTAssertNil(none)                                                      // nil rate: the model's choice
+        let rateBuckets = cfg.conditions.bucketCounts[cfg.conditions.names.firstIndex(of: "speaking_rate")!]
         XCTAssertEqual(try Zonos3Synthesizer.resolve(options: .init(rate: 1), zonos: .init(), config: cfg).1,
-                       Zonos3Prompt.bucket(of: 14, edges: cfg.conditions.edges["speaking_rate"]!))
+                       rateBuckets / 2)                                         // rate 1.0: the middle bucket
         XCTAssertLessThan(try Zonos3Synthesizer.resolve(options: .init(rate: 0.7), zonos: .init(), config: cfg).1!,
                           try Zonos3Synthesizer.resolve(options: .init(rate: 1.3), zonos: .init(), config: cfg).1!)
         XCTAssertEqual(try Zonos3Synthesizer.resolve(options: .init(rate: 1), zonos: .init(rateBucket: 3), config: cfg).1, 3)

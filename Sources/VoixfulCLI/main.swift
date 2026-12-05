@@ -256,6 +256,11 @@ struct Speak: AsyncParsableCommand {
         replaced by other words — the model was trained on whole sentences, and upstream's fix for short texts \
         needs alignment heads this port does not have. Such takes are cut after about 2 s; put a short reply \
         inside a sentence when you can.
+
+        A sentence the model renders silent is retried with other seeds (twice); if every take is silent, or the \
+        text has no letters or digits (e.g. "…"), the audio for the text before it is kept (written / played), \
+        the error names the text, and the exit status is non-zero. No WAV is written when there is no audio. \
+        A truncated take (the frame budget ran out) is reported the same way.
         """
     )
 
@@ -292,7 +297,7 @@ struct Speak: AsyncParsableCommand {
     @Flag(help: "Run every graph once before synthesizing (first-run compile off the request; timing aid).")
     var prewarm: Bool = false
 
-    @Option(name: .customLong("repeat"), help: "Synthesize the text N times in one process (timing aid); only the last take is played / written.")
+    @Option(name: .customLong("repeat"), help: "Synthesize the text N times in one process (timing aid); only the last take is played / written. A failing take stops the run (its audio, if any, is written) with a non-zero exit.")
     var repeats: Int = 1
 
     func run() async throws {
@@ -348,12 +353,10 @@ struct Speak: AsyncParsableCommand {
                 for try await chunk in synthesize() {
                     if first == nil { first = CFAbsoluteTimeGetCurrent() - t0 }
                     count += chunk.samples.count
-                    if last {
-                        samples += chunk.samples
-                        player?.schedule(chunk.samples)
-                    }
+                    samples += chunk.samples
+                    if last { player?.schedule(chunk.samples) }
                 }
-            } catch let e as SynthesisError where e.code == .incomplete {
+            } catch let e as SynthesisError where e.code == .incomplete || e.code == .noSpeech {
                 failure = e          // the audio so far is kept; reported after it is written / played
             }
             let total = CFAbsoluteTimeGetCurrent() - t0
@@ -366,15 +369,20 @@ struct Speak: AsyncParsableCommand {
                             take, selection.voice.name as NSString, seconds, total, first ?? -1,
                             seconds > 0 ? total / seconds : 0, now, peak))
             }
-            if failure != nil { break }
+            if failure != nil { break }   // a failing take ends the run; `samples` holds that take's audio
         }
         if let output {
-            try WAVEncoder.data(samples: samples, sampleRate: Int(tts.sampleRate)).write(to: URL(fileURLWithPath: output))
+            // Never an empty file: a run that produced no audio (an error before any) writes nothing.
+            if !samples.isEmpty {
+                try WAVEncoder.data(samples: samples, sampleRate: Int(tts.sampleRate)).write(to: URL(fileURLWithPath: output))
+            } else if failure == nil {
+                failure = SynthesisError(.noSpeech, "no audio was produced")
+            }
         } else {
             await player?.drain()
         }
         if let failure {
-            note("error: \(failure.localizedDescription)")
+            note("error: \(failure.localizedDescription)" + (output != nil && samples.isEmpty ? " (no WAV written)" : ""))
             throw ExitCode.failure
         }
     }
