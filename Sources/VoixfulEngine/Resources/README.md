@@ -19,7 +19,7 @@ catalog; nothing is hard-coded.
 
 `id` (stable slug) · `displayName` · `backend` (must equal a `ModelBackend`
 rawValue: `nemotron` \| `parakeet` \| `cohere` \| `granite` \| `canary` \|
-`whisper`) · `architecture` · `upstreamRepo` (attribution) · `streaming` (bool) ·
+`whisper` \| `qwen3` \| `turboctc` \| `granite5`) · `architecture` · `upstreamRepo` (attribution) · `streaming` (bool) ·
 `languages` (BCP-47 codes) · `params` (e.g. `"0.6B"`) · `convertedSizeMB` (int,
 the palette4 `.aimodel` size on disk) · `singlePassWindowSeconds` (number, or
 `null` for a native-streaming backend) · `accuracy` (0–10 int) · `speed` (0–10
@@ -49,7 +49,7 @@ reproducible. The buckets are also embedded under the top-level `scoring` key.
 | 10.0 | 4 |
 | (worse / unknown) | 3 |
 
-Applied: granite 4.95 → 9 · canary 5.06 → 8 · cohere 5.20 → 8 · parakeet-v2
+Applied: granite 4.95 → 9 · canary 5.06 → 8 · granite-speech-5.0-2b 5.06 → 8 · cohere 5.20 → 8 · parakeet-v2
 5.39 → 8 · parakeet-v3 5.66 → 7 · nemotron 5.73 → 7 · whisper-large-v3 7.44 → 5 ·
 whisper-large-v3-turbo 7.83 → 5 · whisper-medium 8.6 → 4 · whisper-small
 9.8 → 4 · whisper-base.en 10.33 → 3 · whisper-base 12.8 → 3.
@@ -71,6 +71,7 @@ Latencies are the warm per-utterance pass numbers measured on M5 Pro (README
 Applied: nemotron (streaming) → 10 · parakeet v2/v3 (~0.07 s) → 9 · granite /
 cohere (~0.29 s) → 7 · whisper-base / whisper-base.en (~0.25 s) → 7 · whisper-small (~0.55 s) → 5 ·
 whisper-large-v3-turbo (~0.9 s) → 5 · whisper-medium (~1.5 s) → 5 ·
+granite-speech-5.0-2b (~1.47 s: encode 0.12 + prefill 0.14 + 19 × 63 ms steps) → 5 ·
 whisper-large-v3 (~2.5 s) → 3 · canary (~4 s) → 2.
 
 ## Estimated vs. measured

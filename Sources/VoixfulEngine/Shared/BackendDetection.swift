@@ -5,6 +5,9 @@
 // a runnable model (that would share a cached instance with the engine and
 // corrupt the streaming encoder's state setup):
 //
+//   - Granite Speech 5 (SALM): has a `step_granite5` function (autoregressive
+//     Granite LLM decode, IBM). Distinct from `step_asr`/`step_qwen3`, and it
+//     ships no `edit_`/`ctc_`/`decode_` functions, so no other rule claims it.
 //   - Qwen3-ASR (SALM): has a `step_qwen3` function (autoregressive Qwen3 decode,
 //     Alibaba/Qwen). Distinct entrypoint name keeps it apart from Canary's `step_asr`.
 //   - Canary-Qwen (SALM): has a `step_asr` function (autoregressive Qwen3 decode).
@@ -22,7 +25,7 @@ import CoreAI
 import Foundation
 
 public enum ModelBackend: String, Sendable, CaseIterable {
-    case nemotron, parakeet, cohere, granite, canary, whisper, qwen3, turboctc
+    case nemotron, parakeet, cohere, granite, canary, whisper, qwen3, turboctc, granite5
 
     /// Longest audio the backend's standard converted asset transcribes in ONE
     /// pass — the SMALLER of its fixed encoder window and any downstream decoder
@@ -37,6 +40,9 @@ public enum ModelBackend: String, Sendable, CaseIterable {
     ///   • canary   — 36 s (256-token decode cap binds before the 40 s window)
     ///   • qwen3    — 30 s (audio tower's fixed 30 s Whisper window / 3000 mel
     ///                frames; converted asset ships a single encode_3000)
+    ///   • granite5 — 36 s (largest 1800-frame encoder window; granite5.json
+    ///                carries the exact table — the 360-token decode cap holds
+    ///                a dense 36 s transcript)
     ///   • whisper  — 30 s (Whisper's fixed 30 s encoder window; audio is always
     ///                padded/truncated to it)
     ///   • nemotron — nil  (cache-aware streaming; no window, unbounded)
@@ -55,6 +61,7 @@ public enum ModelBackend: String, Sendable, CaseIterable {
         case .canary:   return 36
         case .qwen3:    return 30
         case .whisper:  return 30
+        case .granite5: return 36
         }
     }
 }
@@ -86,6 +93,13 @@ extension ModelBackend {
     /// decoders (decode_x4/decode_step_fused); `decode_step` is the legacy
     /// stateless program, exported only under `--legacy-decoders`.
     public static func classify(_ fns: AssetFunctions) -> ModelBackend {
+        // Granite Speech 5 SALM (IBM): AR Granite step function. Exact-name match
+        // on a name no other backend uses; its other functions (encode_<F>,
+        // embed_<N>, prefill_g5_<L>) carry no `edit_`/`ctc_`/`decode_` prefix and
+        // are stateless, so it must be claimed before the Parakeet fallback.
+        if fns.names.contains("step_granite5") {
+            return .granite5
+        }
         // Qwen3-ASR SALM (Alibaba/Qwen): AR Qwen3 step function. Distinct
         // entrypoint (`step_qwen3`) so it isn't confused with Canary's `step_asr`;
         // like Canary its encode_<T> functions are stateless (would else fall

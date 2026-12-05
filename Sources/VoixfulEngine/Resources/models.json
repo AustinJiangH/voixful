@@ -1026,6 +1026,38 @@
         "revision": "main",
         "assetName": "qwen3-asr-1.7b-palette4.aimodel"
       }
+    },
+    {
+      "id": "granite-speech-5.0-2b",
+      "displayName": "Granite Speech 5.0",
+      "backend": "granite5",
+      "architecture": "SALM: block-attention Conformer + Q-Former + Granite-4.0-1B LLM",
+      "upstreamRepo": "ibm-granite/granite-speech-5.0-2b",
+      "streaming": false,
+      "languages": [
+        "en",
+        "fr",
+        "de",
+        "es",
+        "pt",
+        "ja"
+      ],
+      "params": "2B",
+      "convertedSizeMB": 2093,
+      "singlePassWindowSeconds": 36,
+      "accuracy": 8,
+      "speed": 5,
+      "shortDescription": "Punctuated, capitalized multilingual ASR (en/fr/de/es/pt/ja) with auto language detection. Prefer for files.",
+      "wer": 5.06,
+      "license": "Apache-2.0",
+      "excludeFromDownloads": true,
+      "notes": "Converted and validated on-device locally (convert/granite-speech-5: palette4 encoder + palette6 LLM; lm_head stays fp16 because 100353 rows don't fit the palette group size). Not yet published, so excluded from downloads (import the locally-converted asset). speed 5 is from the measured warm pass on M5 Pro for the 5.5 s fixture: encode 0.12 s + prefill 0.14 s + 19 AR steps x 63 ms = ~1.47 s (ANE for both encoder and LLM); longer transcripts scale with token count. wer 5.06 is the Open ASR Leaderboard mean reported on the model card (Oct 2026).",
+      "download": {
+        "source": "huggingface",
+        "repo": "",
+        "revision": "main",
+        "assetName": "granite-speech-5.0-2b-palette4.aimodel"
+      }
     }
   ]
 }

@@ -28,6 +28,9 @@ convert/
 ├── canary-qwen/              ← Canary-Qwen 2.5B (SALM: Conformer + Qwen3-1.7B)
 │   ├── pyproject.toml · README.md
 │   └── canary_convert/       ← convert.py / extract.py / export.py / models.py / …
+├── granite-speech-5/        ← Granite Speech 5.0 2B (SALM: conformer + Q-Former + Granite LLM)
+│   ├── pyproject.toml · README.md
+│   └── granite5_convert/     ← convert.py / export.py / models.py / pipeline.py / parity.py / reference.py
 ├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3) — scaffold
 │   ├── pyproject.toml · README.md
 │   └── qwen3_asr_convert/    ← convert.py (scaffold; contract pinned, export TBD)
@@ -94,6 +97,8 @@ so these compressed models run only via the streaming `feed()` path — the batc
     license (gated model — see `cohere-transcribe/README.md`).
   - **Granite Speech** (`ibm-granite/granite-speech-4.1-2b-nar`) → **Apache-2.0**
   - **Granite Speech TurboCTC** (`ibm-granite/granite-speech-5.0-470m-turboctc`) → **Apache-2.0**
+    (upstream weights; retain attribution).
+  - **Granite Speech 5.0** (`ibm-granite/granite-speech-5.0-2b`) → **Apache-2.0**
     (upstream weights; retain attribution).
   - **Canary-Qwen** (`nvidia/canary-qwen-2.5b`) → **CC-BY-4.0** (attribution only).
   - **Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B`, `Qwen/Qwen3-ASR-1.7B`) → **Apache-2.0**
