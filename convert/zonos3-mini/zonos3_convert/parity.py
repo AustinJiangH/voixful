@@ -60,10 +60,14 @@ def generate(host: LMHost, tables: Tables, prompt: np.ndarray, meta: dict, speak
     return np.stack(rows), (eos_frame if eos_frame >= 0 else None)
 
 
-def _lm_wrappers(lm, blocks):
+def _lm_wrappers(lm, blocks, experts="none", rest="none"):
     from .models import LMCore, Zonos3RowsForCoreAI
 
-    core = LMCore(lm)
+    core = LMCore(lm).eval()
+    if experts != "none" or rest != "none":
+        from .quantize import palettize_core
+
+        core = palettize_core(core, experts, rest, 8)
     mods = {"step_zonos3": Zonos3RowsForCoreAI(core, 1).eval()}
     for T in blocks:
         mods[f"prefill_zonos3_{T}"] = Zonos3RowsForCoreAI(core, T).eval()
@@ -83,7 +87,7 @@ def cmd_lm(args):
 
         run = AssetRunner(args.asset, args.compute)
     else:
-        run = torch_runner(_lm_wrappers(lm, args.blocks))
+        run = torch_runner(_lm_wrappers(lm, args.blocks, args.experts, args.rest))
     host = LMHost(run, blocks=args.blocks)
     # teacher forcing on the reference rows: argmax agreement of every codebook, and logit error
     from zonos3.reference.lm import LMCache
@@ -177,6 +181,8 @@ def main(argv=None) -> int:
     a.add_argument("--ref", required=True)
     a.add_argument("--frames", type=int, default=64, help="teacher-forced rows to compare")
     a.add_argument("--blocks", type=lambda s: [int(x) for x in s.split(",")], default=[32, 8])
+    a.add_argument("--experts", default="none")
+    a.add_argument("--rest", default="none")
     b = sub.add_parser("codec")
     b.add_argument("--ref", required=True)
     b.add_argument("--buckets", type=lambda s: [int(x) for x in s.split(",")], default=[15, 8, 4, 2, 1])

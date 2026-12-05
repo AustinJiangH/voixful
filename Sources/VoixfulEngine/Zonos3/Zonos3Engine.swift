@@ -148,11 +148,31 @@ public actor Zonos3Engine {
         return f
     }
 
-    /// Load every function now (first-use cost), off the request path.
-    public func prewarm() throws {
-        _ = try fn(Self.stepName)
-        for b in config.prefillBlocks { _ = try fn("prefill_zonos3_\(b)") }
-        for b in config.decodeBuckets { _ = try fn("decode_zac_\(b)") }
+    /// Load every function and run it once on zero inputs (the first run of each function pays its pipeline
+    /// compile — hundreds of ms to ~2 s on the GPU), so a later request starts warm. State is reset afterwards.
+    public func prewarm() async throws {
+        await gate.acquire()
+        do {
+            try await prewarmLocked()
+            await gate.release()
+        } catch {
+            await gate.release()
+            throw error
+        }
+    }
+
+    private func prewarmLocked() async throws {
+        var stats = Zonos3Stats()
+        resetLM()
+        for T in config.prefillBlocks.sorted(by: >) + [1] {
+            _ = try await runLM([Float](repeating: 0, count: T * config.dim), T: T, stats: &stats)
+            resetLM()
+        }
+        for n in config.decodeBuckets {
+            resetCodec()
+            _ = try await runCodec(Array(repeating: Array(repeating: Int32(0), count: config.nCodebooks), count: n))
+        }
+        resetCodec()
     }
 
     // MARK: - text segmentation
@@ -222,7 +242,7 @@ public actor Zonos3Engine {
         let t0 = CFAbsoluteTimeGetCurrent()
         let output = Zonos3OutputStage(headroomDB: config.codec.headroomDB, limitDBFS: config.codec.outputLimitDBFS)
         let dump = ProcessInfo.processInfo.environment["ZONOS3_DUMP_DIR"].map { URL(fileURLWithPath: $0) }
-        var dumpRows: [Int32] = [], dumpPCM: [Float] = []
+        var dumpRows: [Int32] = [], dumpPCM: [Float] = [], dumpArgmax: [Int32] = []
         let forced = ProcessInfo.processInfo.environment["ZONOS3_FORCE_ROWS"].flatMap { Self.readRows($0) }
         for (si, text) in segments(request.text).enumerated() {
             try Task.checkCancellation()
@@ -264,6 +284,15 @@ public actor Zonos3Engine {
             var eosFrame = -1, countdown = -1
             while true {
                 try Task.checkCancellation()
+                if dump != nil {
+                    // per-codebook argmax (pad excluded): teacher-forced agreement between asset variants
+                    let v = config.audioVocab
+                    for cb in 0..<config.nCodebooks {
+                        var best = 0
+                        for i in 0..<(v - 1) where logits[cb * v + i] > logits[cb * v + best] { best = i }
+                        dumpArgmax.append(Int32(best))
+                    }
+                }
                 var codes = logits.withUnsafeBufferPointer { sampler.sample(logits: $0.baseAddress!, history: history) }
                 if let forced {
                     guard history.count < forced.count else { break }
@@ -319,6 +348,7 @@ public actor Zonos3Engine {
             try? FileManager.default.createDirectory(at: dump, withIntermediateDirectories: true)
             try? dumpRows.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: dump.appendingPathComponent("rows.i32"))
             try? dumpPCM.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: dump.appendingPathComponent("pcm_raw.f32"))
+            try? dumpArgmax.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: dump.appendingPathComponent("argmax.i32"))
         }
         if Self.trace {
             let line = String(format: "[zonos3] segments=%d frames=%d audio=%.2fs total=%.2fs ttfa=%.3fs rtf=%.3f lm=%.2fs codec=%.2fs lm_calls=%@ codec_calls=%@\n",

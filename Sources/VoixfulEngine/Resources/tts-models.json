@@ -9,7 +9,7 @@
       "upstreamRepo": "Zyphra/ZONOS3-Mini",
       "languages": ["en", "fr", "de", "es", "it", "pt", "ja", "zh", "ko", "ar", "bn", "bg", "cs", "da", "nl", "fi", "ka", "el", "gu", "he", "hi", "hu", "id", "kn", "ms", "ml", "mr", "no", "or", "pl", "pa", "ro", "ru", "sk", "sv", "tl", "ta", "te", "th", "tr", "uk", "ur", "vi"],
       "params": "0.89B",
-      "convertedSizeMB": 0,
+      "convertedSizeMB": 1358,
       "sampleRate": 44100,
       "voices": 27,
       "streaming": true,
@@ -21,7 +21,7 @@
         "source": "huggingface",
         "repo": "",
         "revision": "",
-        "assetName": "zonos3-mini.aimodel"
+        "assetName": "zonos3-mini-e6m8-fp16.aimodel"
       }
     }
   ]
