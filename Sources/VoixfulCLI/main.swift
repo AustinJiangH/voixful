@@ -42,7 +42,7 @@ struct Transcribe: AsyncParsableCommand {
     @Option(help: "Path to the .aimodel directory.")
     var model: String
 
-    @Option(help: "Force the model architecture (nemotron/parakeet/cohere/granite/canary/whisper/qwen3). Default: auto-detect from the model.")
+    @Option(help: "Force the model architecture (nemotron/parakeet/cohere/granite/canary/whisper/qwen3/turboctc/granite5). Default: auto-detect from the model.")
     var backend: ModelBackend?
 
     @Option(help: "SentencePiece vocab for parakeet/cohere/granite/canary. Default: sibling 'pieces.txt' of the model.")
@@ -154,7 +154,7 @@ struct Transcribe: AsyncParsableCommand {
         case "json":
             let payload = TranscriptJSON(
                 text: text,
-                language: language,
+                language: result.detectedLanguage ?? language,
                 start: result.range.start.seconds,
                 duration: result.range.duration.seconds
             )

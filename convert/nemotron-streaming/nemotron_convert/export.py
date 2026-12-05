@@ -13,6 +13,21 @@ from .models import (
 )
 
 
+def encoder_example_inputs(
+    wrapper: NemotronEncoderForCoreAI, chunk_frames: int = 128
+) -> tuple[torch.Tensor, ...]:
+    """(mel_chunk, mel_length[, lang_id]) example inputs. `lang_id` (a [128]
+    float one-hot, slot 0 = en-US) only for the prompt-conditioned Nemotron 3.5
+    checkpoint."""
+    example_mel = torch.zeros(1, 128, chunk_frames, dtype=torch.float32)
+    example_length = torch.tensor([chunk_frames], dtype=torch.int32)
+    if wrapper.prompt_kernel is None:
+        return (example_mel, example_length)
+    lang = torch.zeros(wrapper.num_prompts, dtype=torch.float32)
+    lang[0] = 1.0
+    return (example_mel, example_length, lang)
+
+
 def export_encoder(
     wrapper: NemotronEncoderForCoreAI,
     chunk_frames: int = 128,
@@ -27,12 +42,9 @@ def export_encoder(
     streaming state. 32 frames = the 320 ms dictation/captioning cadence;
     256 = batch-throughput chunk (pairs with a future baked preprocessor).
     """
-    example_mel = torch.zeros(1, 128, chunk_frames, dtype=torch.float32)
-    example_length = torch.tensor([chunk_frames], dtype=torch.int32)
-
     exported = torch.export.export(
         wrapper,
-        args=(example_mel, example_length),
+        args=encoder_example_inputs(wrapper, chunk_frames),
     )
     return exported.run_decompositions(coreai_torch.get_decomp_table())
 

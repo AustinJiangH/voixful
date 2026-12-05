@@ -87,6 +87,8 @@ public actor Qwen3ASREngine {
     private let kvScalarType: NDArray.ScalarType
 
     private static let trace = ProcessInfo.processInfo.environment["QWEN3_TRACE"] != nil
+    /// Per-pass decode split (prefill vs. AR steps), filled by `decode` for the trace line.
+    private var lastPrefillMs = 0.0, lastStepsMs = 0.0, lastSteps = 0
 
     public init(modelURL: URL, piecesURL: URL) async throws {
         _ = piecesURL  // self-contained: qwen3_asr.json + tokens.json in the asset
@@ -288,7 +290,24 @@ public actor Qwen3ASREngine {
         }
     }
 
+    /// One transcription at a time: the K/V caches live on the actor, and actor
+    /// reentrancy would otherwise let an overlapping call (e.g. a live-mic
+    /// refresh still draining when finalize starts) overwrite them mid-decode.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        await transcribeGate.acquire()
+        do {
+            let result = try await transcribeLocked(audio: audio)
+            await transcribeGate.release()
+            return result
+        } catch {
+            await transcribeGate.release()
+            throw error
+        }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         // Whisper log-mel is a FIXED [nMels × 3000] (pad/trim to a 30 s window),
         // so there is a single encoder window; match it by frame count.
@@ -356,10 +375,12 @@ public actor Qwen3ASREngine {
         if Self.trace {
             let line = String(
                 format: "[qwen3/timing] audio=%.1fs window=%d | mel=%.0fms "
-                    + "encode=%.0fms asr=%.0fms (%d tok)\n",
+                    + "encode=%.0fms asr=%.0fms (%d tok; prefill=%.0fms steps=%.0fms "
+                    + "= %.1fms/step x%d)\n",
                 Double(audio.count) / 16_000, window.melFrames,
                 (tMel - t0) * 1000, (tEnc - tMel) * 1000, (tASR - tEnc) * 1000,
-                transcriptIds.count)
+                transcriptIds.count, lastPrefillMs, lastStepsMs,
+                lastSteps > 0 ? lastStepsMs / Double(lastSteps) : 0, lastSteps)
             FileHandle.standardError.write(Data(line.utf8))
         }
         return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -460,6 +481,7 @@ public actor Qwen3ASREngine {
         // returned caches into the persistent state buffers once per pass; the
         // step function then updates them statefully (one-hot write).
         let prefill = try await fn(prefillName)
+        let tPrefill0 = CFAbsoluteTimeGetCurrent()
         var out = try await prefill.run(
             inputs: ["embeds": embedsND, "last_idx": lastIdx],
             states: InferenceFunction.MutableViews())
@@ -470,13 +492,21 @@ public actor Qwen3ASREngine {
         }
         var tok = tok0.view(as: Int32.self).withUnsafePointer { p, _, _ in p[0] }
         loadPrefillCaches(kOut: kOut, vOut: vOut, rows: bucket)
+        lastPrefillMs = (CFAbsoluteTimeGetCurrent() - tPrefill0) * 1000
 
         let step = try await fn(stepName)
+        let tSteps0 = CFAbsoluteTimeGetCurrent()
+        var nSteps = 0
+        defer {
+            lastStepsMs = (CFAbsoluteTimeGetCurrent() - tSteps0) * 1000
+            lastSteps = nSteps
+        }
         var ids: [Int32] = []
         var tokND = NDArray(shape: [1], scalarType: .int32)
         var posND = NDArray(shape: [1], scalarType: .int32)
         var pos = promptLen
         while ids.count < maxNew, tok != eosId, pos < maxSeq {
+            try Task.checkCancellation()   // a cancelled live refresh stops here
             // Repetition guard: greedy AR decode can loop on non-speech input,
             // emitting a short cycle until the maxNew cap. Trip only on a LONG
             // sustained cycle (32 tokens, period ≤3) — long enough that genuine
@@ -488,7 +518,8 @@ public actor Qwen3ASREngine {
                 let tail = Array(ids.suffix(repeatWindow))
                 for period in 1...3 {
                     if (period..<repeatWindow).allSatisfy({ tail[$0] == tail[$0 - period] }) {
-                        return ids
+                        // Keep one copy of the cycle; drop the looping repeats.
+                        return Array(ids.dropLast(repeatWindow - period))
                     }
                 }
             }
@@ -504,6 +535,7 @@ public actor Qwen3ASREngine {
             }
             tok = nxt.view(as: Int32.self).withUnsafePointer { p, _, _ in p[0] }
             pos += 1
+            nSteps += 1
         }
         return ids
     }

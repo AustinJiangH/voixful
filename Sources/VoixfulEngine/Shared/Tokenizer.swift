@@ -162,16 +162,17 @@ public actor Tokenizer {
         if !idToPiece.isEmpty {
             var pieces: [String] = []
             pieces.reserveCapacity(tokens.count)
+            var strippedTag = false
             for id in tokens {
-                if id == GreedyRNNTDecoder.blankId {
-                    // Blank should not appear in decoder output; skip
-                    // defensively rather than producing garbage.
-                    continue
-                }
+                // Blank (== piece count: 1024 English, 13087 multilingual) is
+                // never in `idToPiece`, so the lookup below skips it. Don't
+                // compare against a fixed blank id: 1024 is a real piece in the
+                // multilingual vocab.
                 guard let piece = idToPiece[id] else {
                     continue
                 }
                 if stripLangTags && Self.isLangTag(piece) {
+                    strippedTag = true
                     continue
                 }
                 pieces.append(piece)
@@ -184,7 +185,15 @@ public actor Tokenizer {
             // shouldn't produce a leading space). Acceptable as a Phase F
             // smoke-test stub; replace before any WER measurement.
             let joined = pieces.joined()
-            return joined.replacingOccurrences(of: "\u{2581}", with: " ")
+            let text = joined.replacingOccurrences(of: "\u{2581}", with: " ")
+            // Nemotron 3.5 emits `▁ <xx-YY>` after terminal punctuation; dropping
+            // the tag leaves a doubled space. Collapse only when a tag was removed
+            // so tag-free output (the English model) is byte-identical.
+            // A tag after the final punctuation also leaves a trailing space.
+            guard strippedTag else { return text }
+            var collapsed = text.replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
+            while collapsed.hasSuffix(" ") { collapsed.removeLast() }
+            return collapsed
         }
 
         // No vocab loaded — emit the one-shot stub-mode warning and return
@@ -204,6 +213,18 @@ public actor Tokenizer {
             hasWarnedStubMode = true
         }
         return ""
+    }
+
+    /// The last `<xx-YY>` language tag among `tokens`, without the brackets
+    /// (e.g. `"de-DE"`), or `nil`. Nemotron 3.5 in auto mode emits the detected
+    /// language's tag after the terminal punctuation.
+    public func lastLangTag(tokens: [Int32]) -> String? {
+        for id in tokens.reversed() {
+            if let piece = idToPiece[id], Self.isLangTag(piece) {
+                return String(piece.dropFirst().dropLast())
+            }
+        }
+        return nil
     }
 
     // MARK: - Helpers

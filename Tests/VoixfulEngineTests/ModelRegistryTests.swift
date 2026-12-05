@@ -10,12 +10,13 @@ final class ModelRegistryTests: XCTestCase {
         let registry = try ModelRegistry.load()
         XCTAssertFalse(registry.models.isEmpty, "registry should ship models")
         XCTAssertEqual(registry.schemaVersion, 1)
-        // Fifteen entries: the 5 single-checkpoint backends (nemotron, granite,
-        // turboctc, cohere, canary) + Parakeet v2/v3 + six Whisper variants (base,
+        // Seventeen entries: the 6 single-checkpoint backends (nemotron, granite,
+        // turboctc, cohere, canary, granite5) + Nemotron 3.5 ASR (multilingual,
+        // nemotron backend) + Parakeet v2/v3 + six Whisper variants (base,
         // base.en, small, large-v3-turbo, medium, large-v3) + Qwen3-ASR 0.6B/1.7B.
-        // Cohere and both Qwen3-ASR entries are included but excluded from
-        // downloads (gated / not-yet-converted).
-        XCTAssertEqual(registry.models.count, 15)
+        // Cohere, Nemotron 3.5, both Qwen3-ASR entries and Granite Speech 5.0 are
+        // included but excluded from downloads (gated / not yet published).
+        XCTAssertEqual(registry.models.count, 17)
     }
 
     /// `downloadDir` is set and expands its leading `~`.
@@ -131,7 +132,14 @@ final class ModelRegistryTests: XCTestCase {
         // Ascending by maxWER: the tightest bucket the WER fits wins.
         let sorted = buckets.sorted { $0.maxWER < $1.maxWER }
         for model in registry.models {
-            guard let wer = model.wer else { continue }
+            // No leaderboard WER -> the "(worse / unknown)" bucket, i.e. the
+            // catch-all (largest maxWER) score — never a hand-picked estimate.
+            guard let wer = model.wer else {
+                XCTAssertEqual(
+                    model.accuracy, sorted.last?.score,
+                    "\(model.id): no WER, so accuracy must be the unknown bucket's score")
+                continue
+            }
             let expected = sorted.first { wer <= $0.maxWER }?.score
             XCTAssertEqual(
                 model.accuracy, expected,

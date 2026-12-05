@@ -8,7 +8,7 @@ from pathlib import Path
 import coreai_torch
 import torch
 
-from .export import export_encoder, export_joiner, export_prediction
+from .export import encoder_example_inputs, export_encoder, export_joiner, export_prediction
 from .extract import extract_modules_from_nemo
 from .models import (
     NemotronEncoderForCoreAI,
@@ -16,12 +16,13 @@ from .models import (
     NemotronPredictionForCoreAI,
 )
 
-# The 40-language `nvidia/nemotron-3.5-asr-streaming-0.6b` checkpoint requires
-# NeMo's unreleased `EncDecRNNTBPEModelWithPrompt` class (not in NeMo 2.7.3 on
-# PyPI as of 2026-06). The English-only sibling uses the standard
-# `EncDecRNNTBPEModel` and converts cleanly. Switch back to the 40-locale
-# checkpoint once the upstream class lands in a NeMo release.
+# English-only default. The 40-locale `nvidia/nemotron-3.5-asr-streaming-0.6b`
+# (NeMo's `EncDecRNNTBPEModelWithPrompt`, nemo-toolkit >= 3.0.0 / NeMo 26.06)
+# converts through the same pipeline: its language-prompt fusion is baked into
+# the encode functions (extra `lang_id` input) and a `nemotron.json` sidecar is
+# bundled so the runtime can tell the two assets apart.
 DEFAULT_MODEL_ID = "nvidia/nemotron-speech-streaming-en-0.6b"
+MULTILINGUAL_MODEL_ID = "nvidia/nemotron-3.5-asr-streaming-0.6b"
 DEFAULT_OUTPUT = "./nemotron-streaming.aimodel"
 
 # The three named functions packed into a single multi-function .aimodel.
@@ -66,6 +67,17 @@ def main(argv: list[str] | None = None) -> int:
             "4/6-bit k-means palettization — the format Apple documents as the "
             "Neural Engine's runtime-memory + latency win (kept compressed, "
             "decompressed just-in-time). Prediction LSTM + joiner stay FP16."
+        ),
+    )
+    parser.add_argument(
+        "--palette-scope",
+        choices=["all", "ff"],
+        default="all",
+        help=(
+            "palette4/palette6 only: 'all' palettizes every encoder weight "
+            "(English default); 'ff' palettizes only the conformer feed-forward "
+            "Linears — needed for nvidia/nemotron-3.5-asr-streaming-0.6b, whose "
+            "non-English output degrades under whole-encoder palette4."
         ),
     )
     args = parser.parse_args(argv)
@@ -113,10 +125,8 @@ def main(argv: list[str] | None = None) -> int:
 
         def quantize_encoder(enc):
             # Match export_encoder's fixed-shape example inputs (T=128).
-            example_mel = torch.zeros(1, 128, 128, dtype=torch.float32)
-            example_length = torch.tensor([128], dtype=torch.int32)
             q = Quantizer(enc, qcfg)
-            q.prepare(example_inputs=(example_mel, example_length))
+            q.prepare(example_inputs=encoder_example_inputs(enc, 128))
             return q.finalize(mmap_dir=str(mmap_dir)) if mmap_dir else q.finalize()
 
     elif args.quantize in ("palette4", "palette6"):
@@ -130,12 +140,26 @@ def main(argv: list[str] | None = None) -> int:
             "palette6": KMeansPalettizerConfig.presets.w6,
         }[args.quantize]
         pcfg = _preset()
+        # Nemotron 3.5 ASR: keep the tiny language-prompt MLP (~4.4M params)
+        # unpalettized. Its first Linear's one-hot input columns ARE the
+        # language conditioning; sharing 16 centroids per channel group with
+        # the acoustic columns wrecks it (measured: es-ES auto -> Cyrillic
+        # output, ja-JP -> empty). No-op for the English checkpoint.
+        pcfg.module_name_configs = {r"prompt_kernel.*": None}
+        if args.palette_scope == "ff":
+            # Palettize ONLY the conformer feed-forward Linears (~2/3 of the
+            # encoder's params); attention, conv modules, subsampling and the
+            # prompt MLP stay FP16. Nemotron 3.5 ASR's multilingual output
+            # collapses under whole-encoder palette4 (es/ja garbage or empty,
+            # FP16 fine) and palette6 trips an MPSGraph conv lowering assert.
+            pcfg.module_name_configs = {
+                r".*feed_forward[12].*": pcfg.global_config,
+            }
+            pcfg.global_config = None
 
         def quantize_encoder(enc):
-            example_mel = torch.zeros(1, 128, 128, dtype=torch.float32)
-            example_length = torch.tensor([128], dtype=torch.int32)
             p = KMeansPalettizer(enc, pcfg)
-            p.prepare(example_inputs=(example_mel, example_length))
+            p.prepare(example_inputs=encoder_example_inputs(enc, 128))
             return p.finalize()
 
     # Step (a): pull the raw nn.Modules out of the NeMo ASRModel.
@@ -146,7 +170,17 @@ def main(argv: list[str] | None = None) -> int:
     # (matching soniqo/speech-swift's cache shape). Once we inspect
     # modules["config"], pass the resolved value through here rather than relying on
     # the default.
-    encoder_wrapper = NemotronEncoderForCoreAI(modules["encoder"])
+    # Attention-cache length == trained left context: 70 frames for the English
+    # checkpoint, 56 for Nemotron 3.5 ASR (att_context_size [56, *]).
+    prompt = modules["prompt"]
+    left_ctx = int(modules["encoder"].att_context_size[0])
+    encoder_wrapper = NemotronEncoderForCoreAI(
+        modules["encoder"],
+        cache_channel_size=left_ctx,
+        prompt_kernel=prompt["kernel"] if prompt else None,
+        num_prompts=prompt["num_prompts"] if prompt else 128,
+    )
+    print(f"Encoder left context {left_ctx}; language prompt: {bool(prompt)}")
     prediction_wrapper = NemotronPredictionForCoreAI(modules["prediction"])
     joiner_wrapper = NemotronJoinerForCoreAI(modules["joiner"])
 
@@ -157,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     # Step (b2): apply the INT8 weight-only quantizer to the encoder.
     if quantize_encoder is not None:
         encoder_wrapper = quantize_encoder(encoder_wrapper)
-        print("Applied INT8 weight-only quantization to the encoder (presets.w8).")
+        print(f"Applied --quantize {args.quantize} (palette scope: {args.palette_scope}) to the encoder.")
 
     # Step (c): torch.export the shared modules; the encoder once per window.
     windows = sorted({int(w) for w in args.windows.split(",")})
@@ -172,8 +206,11 @@ def main(argv: list[str] | None = None) -> int:
     # tier whose chunk (+9-frame pre-encode cache) fits the window; >=128-mel
     # windows keep the checkpoint default [70, 13] (the 1120 ms tier). The
     # streaming caches are left-context-shaped (70) so all tiers share state.
-    att_by_window = {32: [70, 1], 72: [70, 6]}
-    default_att = list(encoder_wrapper.inner.att_context_size)
+    att_by_window = {32: [left_ctx, 1], 72: [left_ctx, 6]}
+    # >=128-mel windows: the 1120 ms tier [left, 13]. Pinned explicitly — the
+    # English checkpoint defaults to [70, 13], but Nemotron 3.5 ASR's default
+    # is [56, 3] (the 320 ms tier), which would mis-trace the big windows.
+    default_att = [left_ctx, 13]
     for w in windows:
         name = ENCODE_FN if w == 128 else f"{ENCODE_FN}_{w}"
         att = att_by_window.get(w, default_att)
@@ -195,10 +232,9 @@ def main(argv: list[str] | None = None) -> int:
         converter.add_exported_program(
             export_encoder(encoder_wrapper, chunk_frames=w),
             entrypoint_name=name,
-            # English-only checkpoint has no language conditioning; input is
-            # (mel_chunk, mel_length). The multilingual variant adds a lang_id
-            # input — re-add when switching back to the 40-language checkpoint.
-            input_names=["mel_chunk", "mel_length"],
+            # English-only checkpoint: (mel_chunk, mel_length). Nemotron 3.5
+            # ASR adds `lang_id` ([128] one-hot; prompt fusion baked in).
+            input_names=["mel_chunk", "mel_length"] + (["lang_id"] if prompt else []),
             # Three streaming caches per the verified shapes; no `pre_cache` in
             # this checkpoint (see models.py header). All windows SHARE these
             # states — cache shapes derive from the left context, which is
@@ -278,15 +314,34 @@ def main(argv: list[str] | None = None) -> int:
     # model/tooling swap changes this, abort at convert time rather than shipping an
     # asset the Swift runtime later rejects (vocab mismatch vs the joiner's 1025-wide
     # logits = 1024 tokens + blank).
-    EXPECTED_VOCAB = 1024
+    # Nemotron 3.5 ASR: 13087 pieces (+ blank 13087).
+    EXPECTED_VOCAB = 13087 if prompt else 1024
     assert len(pieces) == EXPECTED_VOCAB, (
         f"pieces.txt vocab mismatch: got {len(pieces)} pieces, expected "
-        f"{EXPECTED_VOCAB} for nvidia/nemotron-speech-streaming-en-0.6b. "
+        f"{EXPECTED_VOCAB} for {args.model_id}. "
         "A model or tokenizer swap changed the vocab — fix the architecture "
         "constants before shipping this asset."
     )
     (output_path / "pieces.txt").write_text("\n".join(pieces) + "\n", encoding="utf-8")
     print(f"Wrote {output_path}/pieces.txt ({len(pieces)} pieces) — self-contained.")
+
+    if prompt:
+        # Runtime contract for the multilingual asset (Sources/VoixfulEngine/
+        # Nemotron/NemotronAssetConfig.swift). Absent == English defaults.
+        import json
+
+        enc = encoder_wrapper
+        manifest = {
+            "model_id": args.model_id,
+            "language_prompt": True,
+            "blank_id": len(pieces),
+            "num_prompts": prompt["num_prompts"],
+            "prompt_dictionary": prompt["dictionary"],
+            "cache_last_channel_shape": list(enc.cache_last_channel.shape),
+            "cache_last_time_shape": list(enc.cache_last_time.shape),
+        }
+        (output_path / "nemotron.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        print(f"Wrote {output_path}/nemotron.json ({len(prompt['dictionary'])} prompt keys).")
 
     print(
         f"Wrote {output_path} — a single Core AI multi-function .aimodel containing "
