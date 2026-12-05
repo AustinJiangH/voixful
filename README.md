@@ -21,6 +21,7 @@ signatures — same `transcribe` / `mic` commands for all of them.
 | Model | Params | Architecture | Native streaming | Live mic | Languages | WER¹ |
 |---|---|---|---|---|---|---|
 | **Nemotron** `nvidia/nemotron-speech-streaming-en-0.6b` | 0.6 B | cache-aware streaming RNN-T | **yes** — partials every ~0.7 s while you speak | best latency | English only | 5.73 |
+| **Nemotron 3.5 ASR** `nvidia/nemotron-3.5-asr-streaming-0.6b` | 0.6 B | cache-aware streaming RNN-T + language-ID prompt (same `VoixfulNemotronStreaming` backend) | **yes** | best latency | **40 locales** (19 transcription-ready); `--language <locale>` or `--language auto` | —⁴ |
 | **Parakeet v2** `nvidia/parakeet-tdt-0.6b-v2` | 0.6 B | full-context TDT | no (re-transcribe partials) | great (fastest passes, ~70 ms) | English only | 5.39 |
 | **Parakeet v3** `nvidia/parakeet-tdt-0.6b-v3` | 0.6 B | full-context TDT | no (re-transcribe partials) | great (~75 ms passes) | **25 languages** (European incl. en/de/fr/es/it/pt/pl/uk/ru…) | 5.66 |
 | **Granite NAR** `ibm-granite/granite-speech-4.1-2b-nar` | 2.2 B | CTC + single-pass LLM editor (no decode loop) | no (re-transcribe partials) | good (~0.3 s passes) | **en, fr, de, es, pt** | 4.95 (best) |
@@ -32,6 +33,7 @@ signatures — same `transcribe` / `mic` commands for all of them.
 | **Qwen3-ASR** `Qwen/Qwen3-ASR-0.6B` / `-1.7B` | 0.6 B / 1.7 B | SALM: audio encoder + Qwen3 decoder | no (re-transcribe partials) | sluggish (~1.6 s / ~2.3 s passes) — prefer for files | **multilingual** (52 languages) | 5.76³ |
 
 ¹ Open ASR Leaderboard mean WER (lower is better), for the source checkpoints.
+⁴ Nemotron 3.5 ASR isn't on the Open ASR Leaderboard; upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), so for English-only use prefer the English Nemotron. Converted locally with `--palette-scope ff` (palette4 on the feed-forward Linears only, ~1.1 GB, since whole-encoder palette4 breaks non-English output). Not yet published for download. Pick the language with `--language de-DE` etc., or `--language auto` (also `und`/`mul`). The `<xx-YY>` tags the model emits are stripped from the text, and in auto mode the detected tag goes in `Transcript.language`.
 ² Whisper WER is size-dependent (base ≈ 7–10%, large-v3 ≈ 4%); the row lists the `-base` default.
 
 ³ Qwen3-ASR WER is the reported Qwen3-ASR-1.7B multilingual average; the 0.6B variant is not yet on the leaderboard. **Both sizes are converted and validated on-device** (`convert/qwen3-asr`, palette4 audio encoder + palette6 decoder — both decoders collapse at 4-bit; 0.6B 533 MB, 1.7B 1404 MB; each transcribes the fixture exactly). Neither is published for download yet, so import the locally-converted asset to run it. Compute placement: the engine specializes the asset twice and defaults to **encode→CPU, decode→ANE** — ANE/GPU fp16 in the audio encoder flips words on the 0.6B and empties the transcript on the 1.7B, so the encoder stays on CPU; decode on ANE vs. GPU is within noise. Warm passes on the 5.5 s clip: 0.6B ~1.6 s, 1.7B ~2.1–2.5 s.
@@ -281,6 +283,7 @@ Two licenses, by artifact type:
   | Backend | Upstream checkpoint | Weights license |
   |---|---|---|
   | Nemotron | `nvidia/nemotron-speech-streaming-en-0.6b` | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) |
+  | Nemotron 3.5 ASR | `nvidia/nemotron-3.5-asr-streaming-0.6b` | [OpenMDW-1.1](https://openmdw.ai/license/1-1/) |
   | Parakeet v2/v3 | `nvidia/parakeet-tdt-0.6b-v2` / `-v3` | CC-BY-4.0 |
   | Cohere Transcribe | `CohereLabs/cohere-transcribe-03-2026` | upstream (gated — see `convert/cohere-transcribe/README.md`) |
   | Granite NAR | `ibm-granite/granite-speech-4.1-2b-nar` | Apache-2.0 |

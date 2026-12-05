@@ -11,6 +11,7 @@ Nemotron needs NeMo), its own package, its own README.
 convert/
 ├── README.md                 ← you are here (brand overview)
 ├── nemotron-streaming/       ← Nemotron Speech Streaming 0.6B (RNN-T, streaming)
+│                               + Nemotron 3.5 ASR 0.6B (40 locales; same pipeline, --model-id)
 │   ├── pyproject.toml · README.md
 │   └── nemotron_convert/     ← convert.py / extract.py / export.py / models.py / …
 ├── parakeet-tdt/             ← Parakeet TDT 0.6B v2/v3 (TDT, full-context)
@@ -92,6 +93,9 @@ so these compressed models run only via the streaming `feed()` path — the batc
   `../MODEL_CARD.md`:
   - **Nemotron** (`nvidia/nemotron-speech-streaming-en-0.6b`) →
     [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/).
+  - **Nemotron 3.5 ASR** (`nvidia/nemotron-3.5-asr-streaming-0.6b`) →
+    [OpenMDW-1.1](https://openmdw.ai/license/1-1/) (commercial use permitted;
+    retain attribution).
   - **Parakeet** (`nvidia/parakeet-tdt-0.6b-v3`) → **CC-BY-4.0** (attribution only).
   - **Cohere Transcribe** (`CohereLabs/cohere-transcribe-03-2026`) → its own upstream
     license (gated model — see `cohere-transcribe/README.md`).
