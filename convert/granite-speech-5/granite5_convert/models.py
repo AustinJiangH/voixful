@@ -51,6 +51,9 @@ BLOCK = 200                  # conformer block-attention context (frames)
 MASK_NEG = -1.0e4            # fp16-safe additive "minus infinity"
 
 MAX_SEQ = 768
+# Decode cap per pass. Written to granite5.json as max_new_tokens; the Swift
+# engine and the parity/reference checks all use this one value.
+MAX_NEW_TOKENS = 360
 
 # KV cache STORAGE dtype (state I/O boundary). fp16 lets the AR decoder land on
 # the ANE (the runtime rejects fp32 MemRef states).
