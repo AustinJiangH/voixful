@@ -161,33 +161,42 @@ protocols, `AnalyzerInput`, `TranscriptionResult`, `ReportingOption`,
 
 Voixful also speaks: a separate, model-agnostic `VoixfulSynthesis` core
 (`Synthesizing`: `voices`, `supportedLocales`, `prewarm()`, streamed
-`synthesize(_:voice:locale:options:)`) with **ZONOS3-Mini** (Zyphra, 0.89 B,
-Apache-2.0) as the first backend (`VoixfulZonos3`). 27 stock voices, ~40
-languages, 44.1 kHz audio streamed as it is generated.
+`synthesize(_:options:)`) with **ZONOS3-Mini** (Zyphra, 0.89 B, Apache-2.0) as the
+first backend (`VoixfulZonos3`). 27 stock voices, ~40 languages, 44.1 kHz audio
+streamed as it is generated.
 
 ```sh
-voixful voices --model zonos3-mini-e6m8-fp16.aimodel
-voixful speak "Hello from your Mac." --model zonos3-mini-e6m8-fp16.aimodel --voice Wyatt --output hello.wav
-voixful speak "Guten Morgen!" --model … --language de --seed 7      # plays on the default output
+voixful voices --model zonos3-mini-e6m8-fp16-r3.aimodel
+voixful speak "Hello from your Mac." --model zonos3-mini-e6m8-fp16-r3.aimodel --voice Wyatt --output hello.wav
+voixful speak "Guten Morgen! Wie geht es dir?" --model … --language de --seed 7 --rate 0.9   # plays on the default output
 ```
 
 ```swift
 let tts = try await loadSynthesizer(model: url)          // VoixfulKit; detects the TTS backend
-for try await chunk in tts.synthesize("Hello there.", voice: tts.voice(named: "Imogen"),
-                                      locale: nil, options: .init(seed: 1)) {
+let options = SynthesisOptions(voice: tts.voice(named: "Imogen"), seed: 1, rate: 1.0)
+for try await chunk in tts.synthesize("Hello there. How are you?", options: options) {
     player.schedule(chunk.samples)                        // mono Float PCM at tts.sampleRate
 }
 ```
 
-TTS backends are a separate `SynthesisBackend` enum (detected by `step_zonos3`);
-`ModelBackend` is unchanged and `ModelBackend.detect` throws
+`SynthesisOptions` is the same for every backend (voice, locale, seed, temperature,
+a relative `rate`); ZONOS3-only knobs (sampling details, the raw speaking-rate
+bucket) are `Zonos3Options` on `Zonos3Synthesizer`. A locale the model does not speak
+throws `SynthesisError` (`.unsupportedLocale`); `selectVoice(for:)` says which voice
+a request uses. `SynthesisBackend`, `SynthesisError.Code` and friends are structs
+with static constants, so new cases are not source breaks; TTS backends are detected
+by `step_zonos3`, `ModelBackend` is unchanged and `ModelBackend.detect` throws
 `NotATranscriptionModelError` on a TTS asset. The catalog is
 `Resources/tts-models.json` (`SynthesisModelRegistry`), kept out of `models.json`.
-Measured on M5 Pro (1358 MB fp16 asset, 6-bit experts): real-time factor ≈ 0.2,
-first audio ≈ 0.12 s warm, ≈1.1 GB footprint. Not in v1: voice cloning, emotion /
-steering controls, text normalization (numbers are read as the model guesses),
-speech editing. Audio quality has only been checked by STT round trips, not by
-ear. Details: `convert/zonos3-mini/README.md`.
+
+Text is spoken one sentence per generation (0.2 s between sentences); every
+generation is length-capped. **Limitation:** a very short text on its own ("Yes.")
+is often garbled — it is capped to about 2 s, and merged into a neighbouring sentence
+when there is one. Measured on M5 Pro (1359 MB fp16 asset, 6-bit experts, fp32
+router): real-time factor ≈ 0.2–0.3, first speech ≈ 0.24 s warm, ≈1 GB footprint.
+Not in v1: voice cloning, emotion / steering controls, text normalization (numbers
+are read as the model guesses), speech editing. Audio quality has only been checked
+by STT round trips, not by ear. Details: `convert/zonos3-mini/README.md`.
 
 ## Building & testing
 

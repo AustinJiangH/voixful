@@ -71,8 +71,24 @@ final class Zonos3Tests: XCTestCase {
             XCTAssertEqual(layout.speakerRow, p.speaker_row)
             XCTAssertEqual(layout.conditionStart, p.condition_start)
             XCTAssertEqual(layout.prefillRows, 3)
-            // condition values: unknown = the bucket count, or the requested speaking-rate bucket
-            XCTAssertEqual(p.condition_values, [10, 10, p.rate_bucket ?? 30])
+            // the engine's condition handling reproduces upstream's condition values (unknown = the bucket
+            // count, or the requested speaking-rate bucket)
+            XCTAssertEqual(try Zonos3Engine.conditionValues(Self.conditions, speakingRateBucket: p.rate_bucket),
+                           p.condition_values, "conditions for \(p.text) (rate bucket \(String(describing: p.rate_bucket)))")
+        }
+    }
+
+    /// The asset's condition spec (zonos3.json "conditions"; edges trimmed: only the counts matter here).
+    static let conditions: Zonos3Config.Conditions = try! JSONDecoder().decode(
+        Zonos3Config.Conditions.self,
+        from: Data(#"{"names": ["loudness", "fmax", "speaking_rate"], "bucket_counts": [10, 10, 30], "edges": {"speaking_rate": [6.546, 8.182]}}"#.utf8))
+
+    func testConditionValuesRejectOutOfRangeBuckets() {
+        XCTAssertEqual(try Zonos3Engine.conditionValues(Self.conditions, speakingRateBucket: nil), [10, 10, 30])
+        XCTAssertEqual(try Zonos3Engine.conditionValues(Self.conditions, speakingRateBucket: 0), [10, 10, 0])
+        XCTAssertEqual(try Zonos3Engine.conditionValues(Self.conditions, speakingRateBucket: 29), [10, 10, 29])
+        for bad in [-1, 30, 31] {
+            XCTAssertThrowsError(try Zonos3Engine.conditionValues(Self.conditions, speakingRateBucket: bad), "bucket \(bad)")
         }
     }
 

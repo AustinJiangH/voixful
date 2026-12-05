@@ -33,6 +33,11 @@ plain-PyTorch oracle (`zonos3/reference/lm.py`):
   combines them. Token-exact by construction; fast enough (below), so the
   gathered-expert optimization was not needed.
 - **GDN recurrence in fp32** even in the fp16 graph (and RMS statistics in fp32).
+- **MoE router in fp32** even in the fp16 graph: router norm weight, router matrix
+  and `balancing_biases` stay fp32, and the top-2 selection and combine weights are
+  computed in fp32, as upstream does (`Zonos3LM.cast` keeps the biases fp32;
+  `_feed_forward` selects on `logits.float() − bias`). Assets before `-r3` ran the
+  selection in fp16 (measured effect below).
 - **Codec chunk graph = upstream's stateful stream** (`ISTFTStream`): conv
   histories + K/V windows of the 10 kept transformer layers as functional state.
   The windows hold *un-rotated* K/V and every call rotates by positions relative to
@@ -45,16 +50,20 @@ plain-PyTorch oracle (`zonos3/reference/lm.py`):
 Sidecars inside the asset: `zonos3.json` (geometry, ids, state shapes, sampling
 defaults, conditions, silence frame, codec stream geometry, voices, languages),
 `tokenizer.json` (SuperBPE-8192, sha256-pinned), `embeddings.bin` (bf16 tables),
-`voices.bin` (27 pre-projected speaker rows), `codec.bin` (mixer + resampler kernel).
+`voices.bin` (27 pre-projected speaker rows), `codec.bin` (mixer + resampler kernel),
+`silence.bin` (upstream's codes-only silence classifier, `registries/short_text.json`
+"silence": int8 `[10, 4096]` + threshold; the engine uses it to find where speech
+starts).
 
 ## Setup
 
 ```sh
-uv venv -p 3.12 .venv && source .venv/bin/activate
+uv venv -p 3.12 .venv && source .venv/bin/activate   # activate: coreai_opt's k-means JIT needs ninja on PATH
 uv pip install -e .
 uv pip install --pre "coreai-opt>=0.2.1" "pydantic>=2.6,<2.10" "torchao==0.15.0"  # torchao 0.18 needs torch>=2.11
 export TORCH_EXTENSIONS_DIR=$PWD/.venv/torch_extensions
-git clone --depth 1 https://github.com/Zyphra/ZONOS3-Mini ~/src/ZONOS3-Mini && export ZONOS3_SRC=~/src/ZONOS3-Mini
+git clone https://github.com/Zyphra/ZONOS3-Mini ~/src/ZONOS3-Mini && git -C ~/src/ZONOS3-Mini checkout aaa1a9887046592759f950d60931141ff759a5ed
+export ZONOS3_SRC=~/src/ZONOS3-Mini   # the upstream commit this port was written and measured against
 export ZONOS3_HF=~/repos/voixful-models/2026-12/tts/hf   # lean download (≈2.9 GB, not the 30.9 GB repo):
 hf download Zyphra/ZONOS3-Mini lm/zonos3_mini/model.pth lm/zonos3_mini/params.json \
    lm/zonos3_mini/tokenizer/superbpe8192.json --local-dir $ZONOS3_HF/ZONOS3-Mini
@@ -74,7 +83,7 @@ python -m zonos3_convert.reference --greedy --text "<long paragraph>" --out ref/
 python -m zonos3_convert.parity lm --ref ref/greedy        # torch wrappers vs the oracle (greedy rows)
 python -m zonos3_convert.parity codec --ref ref/en         # torch codec chunks vs the whole decode
 python -m zonos3_convert.convert --lm-dtype fp16 --experts palette6 --rest palette8 \
-    --output ~/repos/voixful-models/2026-12/tts/zonos3-mini-e6m8-fp16.aimodel        # the shipped variant
+    --output ~/repos/voixful-models/2026-12/tts/zonos3-mini-e6m8-fp16-r3.aimodel     # the shipped variant
 python -m zonos3_convert.compare rows --ref ref/greedy --dump <ZONOS3_DUMP_DIR>    # on-device checks (Swift dumps)
 python -m zonos3_convert.roundtrip --asset X.aimodel --stt qwen3-asr-0.6b-palette4.aimodel --out rt/X
 python -m zonos3_convert.goldens --out ../../fixtures/zonos3_goldens.json        # Swift unit-test goldens
@@ -111,7 +120,8 @@ the fp32 take with the same seed):
 | fp32 graph, unquantized | 4028 MB | 15/15 | — | 0.37 |
 | fp32, 4-bit experts + 8-bit mixers | 1319 MB | **13/15** (one 23 s runaway take, one word) | 7.07 dB | — |
 | fp32, 6-bit experts + 8-bit mixers | 1543 MB | 15/15 | 6.25 dB | 0.29 |
-| **fp16, 6-bit experts + 8-bit mixers (shipped)** | **1358 MB** | **15/15** | 6.37 dB | **0.19–0.22** |
+| fp16, 6-bit experts + 8-bit mixers, fp16 router (previous asset) | 1358 MB | 15/15 | 6.37 dB (6.78 dB with the current engine) | 0.19–0.22 |
+| **fp16, 6-bit experts + 8-bit mixers, fp32 router (shipped, `-r3`)** | **1359 MB** | **15/15** | 6.85 dB | **0.19–0.22** |
 | (fp32, a different seed: natural take-to-take spread) | | 15/15 | 6.62 dB | |
 
 The mel distance is within seed-to-seed spread for every passing variant, so it
@@ -120,15 +130,100 @@ to any output** — see `~/repos/voixful-models/2026-12/tts/samples/`. Palettize
 weights do not speed up the GPU graph by themselves (expanded at load); the fp16
 graph does. The decoder stays fp32 (upstream runs it fp32; not quantized).
 "Mixers" = GDN `in_proj`, attention `wq`/`wkv`/`wo`/`gater` (upstream's 8-bit set);
-router, latent projections, dense FFN and logits head stay fp16.
+the router stays fp32, and the latent projections, dense FFN and logits head fp16
+(`--rest palette8-all` would palettize those too, never the router).
 
-**Latency (shipped asset, GPU):** `step_zonos3` 10.9 ms, `prefill_zonos3_32` 24.3 ms,
-`prefill_zonos3_8` 13.1 ms, `decode_zac_1` 6.9 ms, `decode_zac_15` 10.8 ms.
-11.3 s of speech: warm total 2.45 s (RTF 0.22), **time to first audio 0.12 s warm**
-(0.09 s after `prewarm()`, which itself takes 2.6 s); a fresh process with a
-cached specialization: first audio 5.8 s (each function's first run compiles,
-~1 s for step/prefill); first-ever specialization 31 s. Memory: phys footprint
-≈1.1 GB (RSS reads 13–25 GB because it counts the mmapped weights / compiled cache).
+**Shipped asset vs the reference, greedy, row for row** (the 422-row paragraph
+`ref/en_greedy_long`, voice Wyatt, temperature 0, upstream fp32 CPU oracle): the
+quantized assets do **not** stay on the reference trajectory. Both the previous
+asset (fp16 router) and the shipped one (fp32 router) first differ at **generated
+row 3** — the first rows with every codebook belonging to a generated frame;
+codebook 0 = 520 in the reference, 3350 in both assets — and only ~2% of cells
+match over the take afterwards (they end at 459 / 426 rows vs 422). The two assets
+differ from each other from row 2. So the fp16 router did change the trajectory,
+but the 6-/8-bit palettization moves it off the reference first, either way; the
+422/422 exactness holds for the unquantized fp32 asset only. The quantized assets
+are judged by the round trip above, not by parity. `-r2` (fp32 router, no
+classifier sidecar) and `-r3` produce identical greedy rows.
+
+**Latency (shipped asset, GPU, warm):** `step_zonos3` ≈ 11.5 ms per row with either
+router precision (measured through the engine: 155–173-row takes, LM time minus the
+two prefill calls, rounds 2–3 of `--prewarm --repeat 4`: 11.5 ms fp16 router,
+11.6 ms fp32 router); previously measured: `prefill_zonos3_32` 24.3 ms,
+`prefill_zonos3_8` 13.1 ms, `decode_zac_1` 6.9 ms, `decode_zac_15` 10.8 ms. RTF ≈
+0.2–0.3 (one sentence per generation adds a prefill per sentence). **First audio is
+now the first speech sample** (the engine trims each take's silent lead-in, below):
+0.24 s warm for a one-sentence request (it was 0.12 s to the first, silent, chunk
+before; speech itself starts earlier for a listener because the lead-in is
+generated faster than real time). A fresh process with a cached specialization:
+first audio 2.3–2.4 s; first-ever specialization ~30 s. Memory: phys footprint ≈
+0.95–1.1 GB (RSS reads 13–25 GB because it counts the mmapped weights / compiled
+cache).
+
+## Engine: what each generation reads (Swift, `Zonos3Text` / `Zonos3SegmentState`)
+
+The model was trained on single utterances. Several sentences in one generation
+drift into invented sentences and loops (a 6-sentence, ~130-token paragraph as one
+generation: two of six sentences invented at seed 3); one or two words alone run on
+into words the text does not have (`"Yes."` → 4.9 s, `"No."` → 10.8 s of invented
+speech). So:
+
+- **Line breaks collapse** first (upstream's `collapse_line_breaks`, which runs even
+  with normalization off): a whitespace run containing a line break or tab → one space.
+- **One generation per sentence.** Enders `. ! ? …` (and `؟ ۔ । ॥`) followed by
+  whitespace, full-width `。！？` always; closing quotes / brackets stay with their
+  sentence; no split inside numbers (`3.5`), after abbreviations (`Dr.`, `e.g.`,
+  `U.S.`, initials, `No. 5`) or before a lowercase continuation.
+- **Very short sentences merge** into the next sentence (else the previous one):
+  at most 2 words and 4 tokens — upstream's short-text rule (`max_words` 2).
+- **Hard split** of anything still over 160 tokens (the context limit: prompt +
+  1024 frames ≤ 1536 rows), on grapheme boundaries by token count, cut back to the
+  last whitespace / punctuation when that keeps half the piece. 840 Chinese
+  characters without punctuation: 8 generations, all ending on end-of-audio, 165 s,
+  content correct by STT (before: one prompt of 1000+ rows, silently truncated after
+  379 frames / 24.7 s).
+- **Pause between sentences: 0.2 s of silence.** Upstream has no in-model gap; its
+  studio speaks a pasted script one sentence per take with 0.35 s between takes
+  (`studio/src/state/lines.ts`, `DEFAULT_GAP`). Each take here already ends on its
+  own trailing silence, so the measured pauses between sentences are 0.39–0.71 s
+  (−50 dBFS gate; take tail + 0.2 s + at most 0.15 s of kept lead-in).
+- **Length cap** (always on): `ceil(15 × spokenBytes / 6.55) + 15` frames, plus 9
+  rows for the delay pattern, counted from **speech onset**. 6.55 B/s is the lowest
+  `speaking_rate` edge (only the slowest 1/30 of training speech is slower); halved
+  when the request asks for bucket 0. `spokenBytes` counts ASCII digits as 5 bytes
+  and `% $ € £ ¥ & @ # + = § °` as 6: text is not normalized, so "555 0199 … May
+  21" is read digit by digit and measured 4.3 B/s until digits were weighted.
+  Calibration (uncapped takes): the slowest stock voice on English, Morgana, 9.3–10.5
+  B/s; 19 voices 10.5–18 B/s; Japanese 7.2–13.7 B/s (English voices), Chinese
+  16–18, Korean 16–17, Hindi 29–32, Telugu 36–40 B/s; numbers-heavy sentences
+  run on Morgana within their weighted cap; bucket 0 requested: 8.8–9.7 B/s (Morgana, Wyatt). A cap
+  stop is silent (a run-on, cut); a stop on the context / 1024-frame budget before
+  end-of-audio throws `Zonos3IncompleteError` (`SynthesisError.incomplete`) after the
+  audio produced so far — `voixful speak` writes the audio, prints the error and
+  exits 1.
+- **Speech onset, speechless takes, lead-in.** Upstream's codes-only silence
+  classifier (bundled `silence.bin`) marks the first voiced frame. A take silent for
+  2 s, or ending without a voiced frame, is regenerated with another seed (at most 2
+  retries, upstream's `max_retries`): `"Yes."` seed 2 and `"Okay, thanks."` seed 1
+  produced nothing / 3 s of silence on the first take. A take's silent lead-in
+  (0.7–1.5 s for short texts, ≈ −85 dBFS) is trimmed to 0.15 s before the first
+  sample above −44 dBFS.
+
+**Short texts on their own remain a limitation.** Upstream fixes them
+(`tts/short_text.py`) by generating `text + pause marker + filler sentence` and
+cutting where the *reading position* (LACI alignment heads) reaches the filler.
+This port has neither the alignment heads nor the pause-marker text rows, so that
+is not built. A short sentence next to another is merged into it; a short text alone
+is capped. Measured (voice Wyatt, seeds 1/2/3, Qwen3-ASR 0.6B transcripts):
+
+| Text | Before (one take, no cap) | After: duration | After: transcript |
+|---|---|---|---|
+| `Yes.` | 4.9 s "Yes, Mount C A. I found." | 1.79 / 1.80 / 1.80 s | "Yes, mapus." / (none) / "He's a so." |
+| `Okay, thanks.` | 14.7 s (transcript "Okay, thanks.") | 1.13 / 2.84 / 3.12 s | "Okay, thanks." / "Okay, thanks. I hear." / "Okay, thanks." |
+| `No.` | 10.8 s "No, but still, nine second is okay. Not sure." | 1.59 / 1.60 / 1.57 s | "No." / "Weibo" / "No, of course." |
+
+Also seen once: an English voice (Cillian) on kanji-heavy Japanese ended the take
+after 0.2 s (an immediate end-of-audio, 3/3 seeds); the cap cannot help there.
 
 ## Deviations from the plan
 
@@ -145,7 +240,11 @@ cached specialization: first audio 5.8 s (each function's first run compiles,
   re-decoding: upstream's stream is stateful and exact, so re-decoding is
   unnecessary. iSTFT/mixer/resampler on the host from the start (plan risk 3).
 - **Early partial-frame decode of the first chunk** (upstream default
-  `stream_codebooks=1`) is mirrored: first audio after one generated row.
+  `stream_codebooks=1`) is mirrored; the lead-in trim then holds the samples until
+  speech starts.
+- **Text planning, length cap, speechless-take retry and lead-in trim** (above) are
+  this port's, not upstream's: upstream relies on its server-side short-text path
+  and serves one request per text.
 - **No 4-bit experts**: they failed the round trip; 6-bit is the smallest passing.
 
 ## Not in v1
