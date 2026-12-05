@@ -102,7 +102,18 @@ public actor TurboCTCEngine {
         }
     }
 
+    /// One transcription at a time (see SerialGate's engine rule). No per-call
+    /// decode state lives on the actor — only the lazy `loaded`/`pending`
+    /// function tables — so this gate is for uniformity: no double function
+    /// loads, no concurrent runs of one `InferenceFunction`, and a cancelled
+    /// (superseded) pass leaves before doing any work.
+    private let transcribeGate = SerialGate()
+
     public func transcribe(audio: [Float]) async throws -> Transcript {
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+    }
+
+    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         let realFrames = (audio.count + samplesPerFrame - 1) / samplesPerFrame
         let window = windows.first(where: { $0.frames >= realFrames }) ?? windows[windows.count - 1]
@@ -123,6 +134,7 @@ public actor TurboCTCEngine {
 
         let ctc = try await fn(window.name)
         let tLoad = CFAbsoluteTimeGetCurrent()
+        try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var out = try await ctc.run(
             inputs: ["audio": audioND, "length": lengthND],
             states: InferenceFunction.MutableViews())

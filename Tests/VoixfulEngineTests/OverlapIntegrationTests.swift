@@ -1,0 +1,165 @@
+// Real-asset regression for overlapping transcribe passes on ONE shared engine
+// (the resident-model shape).
+//
+// Parakeet: a live transcriber with a 300 ms refresh stride is fed a whole
+// one-sentence clip in one buffer and finalized immediately — `consume`
+// launches a volatile refresh, `finalize` cancels it without awaiting and runs
+// the final, so two `transcribe` calls hit the engine at once. Before the
+// engine was gated, the two passes' prologues interleaved (final reset, refresh
+// reset, final seed, refresh seed): the final decoded from a DOUBLY blank-seeded
+// prediction state and came out lowercase / missing its head ("My name is
+// Sarah…" → "my name is…" or "is Sarah…"); a cancelled refresh also kept
+// running its full encode into the next utterance. Measured on v3 palette4,
+// 8 `say` clips × 6 runs: 6/48 finals matched solo before, 48/48 after.
+//
+// Nemotron (batch `transcribe`): two overlapping calls — one cancelled, one
+// not — must each match the solo transcript.
+//
+// Gated on VOIXFUL_PARAKEET_MODEL / VOIXFUL_NEMOTRON_MODEL (paths to the
+// .aimodel); skipped otherwise. VOIXFUL_OVERLAP_CLIPS may name a directory of
+// 16 kHz WAVs to use instead of fixtures/sample.wav; VOIXFUL_OVERLAP_RUNS sets
+// runs per clip.
+
+import AVFoundation
+import XCTest
+import VoixfulEngine
+import VoixfulFullContext
+import VoixfulParakeetTDT
+@testable import VoixfulSpeech
+
+final class OverlapIntegrationTests: XCTestCase {
+
+    private func asset(_ env: String) throws -> URL {
+        guard let path = ProcessInfo.processInfo.environment[env], !path.isEmpty else {
+            throw XCTSkip("set \(env) to an .aimodel path to run")
+        }
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw XCTSkip("asset not present at \(url.path)")
+        }
+        return url
+    }
+
+    private var runs: Int { Int(ProcessInfo.processInfo.environment["VOIXFUL_OVERLAP_RUNS"] ?? "") ?? 6 }
+
+    private func load(_ url: URL) throws -> [Float] {
+        let file = try AVAudioFile(forReading: url)
+        let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                   frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buf)
+        return try AudioInputConverter().convert(buf)
+    }
+
+    private func clips() throws -> [(String, [Float])] {
+        if let dir = ProcessInfo.processInfo.environment["VOIXFUL_OVERLAP_CLIPS"], !dir.isEmpty {
+            let names = try FileManager.default.contentsOfDirectory(atPath: dir)
+                .filter { $0.hasSuffix(".wav") }.sorted()
+            return try names.map { ($0, try load(URL(fileURLWithPath: dir).appendingPathComponent($0))) }
+        }
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/sample.wav")
+        return [("sample.wav", try load(fixture))]
+    }
+
+    private func input(_ audio: [Float]) -> AnalyzerInput {
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
+                                channels: 1, interleaved: false)!
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(audio.count))!
+        buf.frameLength = AVAudioFrameCount(audio.count)
+        audio.withUnsafeBufferPointer { src in
+            buf.floatChannelData![0].update(from: src.baseAddress!, count: audio.count)
+        }
+        return AnalyzerInput(buffer: buf)
+    }
+
+    private func median(_ xs: [Double]) -> String {
+        String(format: "%.1f", xs.sorted()[xs.count / 2])
+    }
+
+    private static func ms(since t0: CFAbsoluteTime) -> Double { (CFAbsoluteTimeGetCurrent() - t0) * 1000 }
+
+    /// One buffer → finalize() immediately; returns the final text and how long
+    /// `finalize()` took.
+    private func liveFinal(_ engine: ParakeetTDTEngine, piecesURL: URL, audio: [Float])
+        async throws -> (String, Double) {
+        let live = LiveFullContextTranscriber<ParakeetTDTEngine>(
+            engine: engine, piecesURL: piecesURL, refreshStrideMS: 300)
+        try await live.prepare()
+        let collector = Task { () throws -> String in
+            var final = ""
+            for try await r in live.results where r.isFinal { final = String(r.text.characters) }
+            return final
+        }
+        try await live.consume(input(audio))
+        let t0 = CFAbsoluteTimeGetCurrent()
+        try await live.finalize()
+        let finMS = Self.ms(since: t0)
+        return (try await collector.value, finMS)
+    }
+
+    func testParakeetOverlappingRefreshAndFinalMatchSoloTranscript() async throws {
+        let url = try asset("VOIXFUL_PARAKEET_MODEL")
+        let pieces = url.appendingPathComponent("pieces.txt")
+        let engine = try await ParakeetTDTEngine(modelURL: url, piecesURL: pieces)
+        _ = try await engine.transcribe(audio: [Float](repeating: 0, count: 8_000))  // warm
+
+        var total = 0, bad = 0
+        var soloMS: [Double] = [], finMS: [Double] = []
+        for (name, audio) in try clips() {
+            var solo = ""
+            for _ in 0..<5 {
+                let t0 = CFAbsoluteTimeGetCurrent()
+                solo = try await engine.transcribe(audio: audio).text
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                soloMS.append(Self.ms(since: t0))
+            }
+            for _ in 0..<runs {
+                let (final, ms) = try await liveFinal(engine, piecesURL: pieces, audio: audio)
+                finMS.append(ms)
+                total += 1
+                if final != solo {
+                    bad += 1
+                    print("[overlap] \(name) MISMATCH\n  solo:  \(solo)\n  final: \(final)")
+                }
+            }
+        }
+        print("[overlap] parakeet \(total - bad)/\(total) finals match solo; "
+              + "solo pass median \(median(soloMS)) ms; finalize() median \(median(finMS)) ms")
+        XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped finals differ from the solo transcript")
+    }
+
+    func testNemotronBatchOverlappingCallsMatchSoloTranscript() async throws {
+        let url = try asset("VOIXFUL_NEMOTRON_MODEL")
+        let engine = try await NemotronStreamingEngine(modelURL: url)
+        _ = try await engine.transcribe(audio: [Float](repeating: 0, count: 8_000))  // warm
+
+        var total = 0, bad = 0
+        for (name, audio) in try clips() {
+            let solo = try await engine.transcribe(audio: audio).text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            for _ in 0..<runs {
+                // A superseded refresh (cancelled once the final is issued) and
+                // an uncancelled concurrent pass (NemotronStreamingTranscriber's
+                // batch mode awaits its volatile pass inline, so finalize can
+                // overlap it without cancelling it).
+                let refresh = Task { try await engine.transcribe(audio: audio) }
+                let concurrent = Task { try await engine.transcribe(audio: audio) }
+                await Task.yield()
+                let final = Task { try await engine.transcribe(audio: audio) }
+                refresh.cancel()
+                _ = try? await refresh.value
+                for (label, t) in [("concurrent", concurrent), ("final", final)] {
+                    let text = try await t.value.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    total += 1
+                    if text != solo {
+                        bad += 1
+                        print("[overlap] nemotron \(name) \(label) MISMATCH\n  solo:  \(solo)\n  got:   \(text)")
+                    }
+                }
+            }
+        }
+        print("[overlap] nemotron \(total - bad)/\(total) overlapped passes match solo")
+        XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped Nemotron passes differ from solo")
+    }
+}

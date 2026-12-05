@@ -195,14 +195,7 @@ public actor Zonos3Engine {
     /// Load every function and run it once on zero inputs (the first run of each function pays its pipeline
     /// compile — hundreds of ms to ~2 s on the GPU), so a later request starts warm. State is reset afterwards.
     public func prewarm() async throws {
-        await gate.acquire()
-        do {
-            try await prewarmLocked()
-            await gate.release()
-        } catch {
-            await gate.release()
-            throw error
-        }
+        try await gate.withLockIgnoringCancellation { try await prewarmLocked() }
     }
 
     private func prewarmLocked() async throws {
@@ -267,15 +260,7 @@ public actor Zonos3Engine {
     /// Generate and stream-decode `request`; `emit` receives final 44.1 kHz PCM chunks in order.
     public func synthesize(_ request: Zonos3Request,
                            emit: @Sendable ([Float]) async -> Void) async throws -> Zonos3Stats {
-        await gate.acquire()
-        do {
-            let s = try await synthesizeLocked(request, emit: emit)
-            await gate.release()
-            return s
-        } catch {
-            await gate.release()
-            throw error
-        }
+        try await gate.withLockIgnoringCancellation { try await synthesizeLocked(request, emit: emit) }
     }
 
     private func synthesizeLocked(_ request: Zonos3Request,
