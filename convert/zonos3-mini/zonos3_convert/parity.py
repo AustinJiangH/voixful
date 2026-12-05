@@ -61,11 +61,12 @@ def generate(host: LMHost, tables: Tables, prompt: np.ndarray, meta: dict, speak
 
 
 def _lm_wrappers(lm, blocks):
-    from .models import Zonos3RowsForCoreAI
+    from .models import LMCore, Zonos3RowsForCoreAI
 
-    mods = {"step_zonos3": Zonos3RowsForCoreAI(lm, 1).eval()}
+    core = LMCore(lm)
+    mods = {"step_zonos3": Zonos3RowsForCoreAI(core, 1).eval()}
     for T in blocks:
-        mods[f"prefill_zonos3_{T}"] = Zonos3RowsForCoreAI(lm, T).eval()
+        mods[f"prefill_zonos3_{T}"] = Zonos3RowsForCoreAI(core, T).eval()
     return mods
 
 

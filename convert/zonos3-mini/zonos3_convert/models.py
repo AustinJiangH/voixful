@@ -51,7 +51,7 @@ def rope_interleaved(x, cos, sin):
     return torch.stack((a * c - b * s, a * s + b * c), -1).reshape(T, H, D)
 
 
-class _LMCore(nn.Module):
+class LMCore(nn.Module):
     """The LM's weights as plain fp32 buffers/params, laid out for the graphs."""
 
     def __init__(self, lm):
@@ -220,9 +220,9 @@ class Zonos3RowsForCoreAI(nn.Module):
     outputs: logits [10, 4098] (last row, softcapped), conv_state_out, gdn_state_out, k_new/v_new [2, T, 4, 32]
     """
 
-    def __init__(self, lm, T: int):
+    def __init__(self, lm_or_core, T: int):
         super().__init__()
-        self.core = _LMCore(lm)
+        self.core = lm_or_core if isinstance(lm_or_core, LMCore) else LMCore(lm_or_core)
         self.T = T
         rep = ATT_H // ATT_KV
         tri = torch.triu(torch.full((T, T), MASK_NEG), diagonal=1)          # [T(q), T(k)]
