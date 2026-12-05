@@ -53,8 +53,7 @@ Applied: granite 4.95 → 9 · canary 5.06 → 8 · granite-speech-5.0-2b 5.06 �
 5.39 → 8 · parakeet-v3 5.66 → 7 · nemotron 5.73 → 7 · whisper-large-v3 7.44 → 5 ·
 whisper-large-v3-turbo 7.83 → 5 · whisper-medium 8.6 → 4 · whisper-small
 9.8 → 4 · whisper-base.en 10.33 → 3 · whisper-base 12.8 → 3 · qwen3-asr-1.7b 5.76 → 7 ·
-nemotron-3.5 (not on the leaderboard → unknown) → 3
-(qwen3-asr-0.6b has no leaderboard WER yet; its 6 is a provisional estimate).
+nemotron-3.5 / qwen3-asr-0.6b (not on the leaderboard → unknown) → 3.
 
 ### `speed` — bucketed from native-streaming vs. full-context single-pass latency
 

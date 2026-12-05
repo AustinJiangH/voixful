@@ -132,7 +132,14 @@ final class ModelRegistryTests: XCTestCase {
         // Ascending by maxWER: the tightest bucket the WER fits wins.
         let sorted = buckets.sorted { $0.maxWER < $1.maxWER }
         for model in registry.models {
-            guard let wer = model.wer else { continue }
+            // No leaderboard WER -> the "(worse / unknown)" bucket, i.e. the
+            // catch-all (largest maxWER) score — never a hand-picked estimate.
+            guard let wer = model.wer else {
+                XCTAssertEqual(
+                    model.accuracy, sorted.last?.score,
+                    "\(model.id): no WER, so accuracy must be the unknown bucket's score")
+                continue
+            }
             let expected = sorted.first { wer <= $0.maxWER }?.score
             XCTAssertEqual(
                 model.accuracy, expected,
