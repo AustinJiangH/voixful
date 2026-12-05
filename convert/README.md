@@ -32,6 +32,9 @@ convert/
 ├── granite-speech-5/        ← Granite Speech 5.0 2B (SALM: conformer + Q-Former + Granite LLM)
 │   ├── pyproject.toml · README.md
 │   └── granite5_convert/     ← convert.py / export.py / models.py / pipeline.py / parity.py / reference.py
+├── zonos3-mini/              ← ZONOS3-Mini TTS (GDN/attention LM + ZAC-1 iSTFT decoder) — text-to-speech
+│   ├── pyproject.toml · README.md
+│   └── zonos3_convert/       ← convert.py / models.py / pipeline.py / reference.py / parity.py / compare.py / quantize.py / roundtrip.py
 ├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3)
 │   ├── pyproject.toml · README.md
 │   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; enc palette4 + dec palette6)
@@ -97,6 +100,8 @@ so these compressed models run only via the streaming `feed()` path — the batc
     [OpenMDW-1.1](https://openmdw.ai/license/1-1/) (commercial use permitted;
     retain attribution).
   - **Parakeet** (`nvidia/parakeet-tdt-0.6b-v3`) → **CC-BY-4.0** (attribution only).
+  - **ZONOS3-Mini** (`Zyphra/ZONOS3-Mini` LM + `Zyphra/ZAC-1` decoder) → **Apache-2.0**
+    (retain attribution); upstream code (MIT) was read as the porting reference.
   - **Cohere Transcribe** (`CohereLabs/cohere-transcribe-03-2026`) → its own upstream
     license (gated model — see `cohere-transcribe/README.md`).
   - **Granite Speech** (`ibm-granite/granite-speech-4.1-2b-nar`) → **Apache-2.0**
