@@ -26,7 +26,6 @@ gate the actual parity / accuracy claims; the cardinality / API-shape tests
 | `mel_reference.bin`        | `MelParityTests`                     | No (regenerate per checkout) | Python recipe below  |
 | `vocab.txt` or `vocab.json` | `TokenizerTests`                     | Yes (`vocab.*` allowed by `.gitignore`) | Python recipe below  |
 | real `.aimodel` assets     | `BackendIntegrationTests`            | No (gitignored, external) | `convert/<model>/` (see below) |
-| `zonos3_goldens.json`      | `Zonos3Tests` (tokenizer tests also need `VOIXFUL_TTS_MODEL`) | Yes | `convert/zonos3-mini` `python -m zonos3_convert.goldens` |
 | LibriSpeech (external)     | `ParityTests`                        | No — `LIBRISPEECH_PATH` env var | User downloads upstream |
 
 The end-to-end backend tests (`BackendIntegrationTests`) don't read from

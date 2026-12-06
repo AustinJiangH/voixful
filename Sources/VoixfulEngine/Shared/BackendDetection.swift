@@ -134,29 +134,7 @@ extension ModelBackend {
     }
 
     /// Classify the asset by its function signatures (reads metadata only).
-    /// Throws `NotATranscriptionModelError` for a text-to-speech asset (see
-    /// `SynthesisBackend`) instead of letting it fall through to Parakeet.
     public static func detect(modelURL: URL) throws -> ModelBackend {
-        let fns = try assetFunctions(modelURL: modelURL)
-        try requireTranscription(fns, modelURL: modelURL)
-        return classify(fns)
-    }
-
-    /// Throws `NotATranscriptionModelError` when the functions belong to a TTS asset.
-    public static func requireTranscription(_ fns: AssetFunctions, modelURL: URL) throws {
-        if let tts = SynthesisBackend.classify(fns.names) {
-            throw NotATranscriptionModelError(modelURL: modelURL, synthesisBackend: tts)
-        }
-    }
-}
-
-/// Raised by `ModelBackend.detect` for an asset that is a text-to-speech model.
-public struct NotATranscriptionModelError: Error, CustomStringConvertible, Sendable {
-    public let modelURL: URL
-    public let synthesisBackend: SynthesisBackend
-
-    public var description: String {
-        "\(modelURL.lastPathComponent) is a text-to-speech model (\(synthesisBackend.rawValue)), not a "
-            + "transcription model — use `voixful speak` / `SynthesisRegistry` instead"
+        classify(try assetFunctions(modelURL: modelURL))
     }
 }
