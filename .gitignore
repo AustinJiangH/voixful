@@ -41,3 +41,6 @@ fixtures/.model-downloaded
 # Claude Code: commit skills/, ignore local session state
 .claude/scheduled_tasks.lock
 .claude/settings.local.json
+
+# Local Claude Code files (skills, worktrees, locks)
+.claude/
