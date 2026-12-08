@@ -62,32 +62,34 @@ push-to-talk dictation app for macOS built on Voixful.
 
 All converted models live at **[huggingface.co/AustinJiangH](https://huggingface.co/AustinJiangH)**.
 
-| Model | Download size | Languages | Good for | Hugging Face |
-|---|---|---|---|---|
-| **Nemotron Streaming** | 329 MB | English | Lowest-latency dictation: words appear while you speak | [🤗 `voixful-nemotron-speech-streaming-en-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b) |
-| **Nemotron 3.5 Streaming** | 1.1 GB | 40 locales, auto-detect | Streaming dictation beyond English | [🤗 `voixful-nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b) |
-| **Parakeet TDT v2** | 333 MB | English | Small and fast (~70 ms passes) | [🤗 `voixful-parakeet-tdt-0.6b-v2`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v2) |
-| **Parakeet TDT v3** | 368 MB | 25 European languages | Small, fast, multilingual | [🤗 `voixful-parakeet-tdt-0.6b-v3`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v3) |
-| **Granite TurboCTC** | 260 MB | English (lowercase, no punctuation) | Smallest download, ~70 ms passes | [🤗 `voixful-granite-speech-5.0-470m-turboctc`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-470m-turboctc) |
-| **Granite Speech NAR** | 1.1 GB | en, fr, de, es, pt | Accurate live and file transcription | [🤗 `voixful-granite-speech-4.1-2b-nar`](https://huggingface.co/AustinJiangH/voixful-granite-speech-4.1-2b-nar) |
-| **Granite Speech 5.0** | 2.1 GB | en, fr, de, es, pt, ja | Punctuated file transcripts | [🤗 `voixful-granite-speech-5.0-2b`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-2b) |
-| **Cohere Transcribe 2 Nano** | 429 MB | 14 languages, auto-detect | Multilingual dictation under 1 GB of memory | [🤗 `voixful-cohere-transcribe-2.0-nano`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0-nano) |
-| **Cohere Transcribe 2** | 2.0 GB | 14 languages, auto-detect | Best accuracy we ship (WER 4.97) | [🤗 `voixful-cohere-transcribe-2.0`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0) |
-| **Cohere Transcribe (03-2026)** | 1.5 GB | 14 languages | Superseded by Cohere Transcribe 2 | convert it yourself (gated upstream) |
-| **Canary-Qwen** | 3.7 GB | English | Punctuated file transcripts (slow live) | [🤗 `voixful-canary-qwen-2.5b`](https://huggingface.co/AustinJiangH/voixful-canary-qwen-2.5b) |
-| **Qwen3-ASR 0.6B** | 533 MB | 52 languages | Wide language coverage, files | [🤗 `voixful-qwen3-asr-0.6b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-0.6b) |
-| **Qwen3-ASR 1.7B** | 1.4 GB | 52 languages | Wide language coverage, files | [🤗 `voixful-qwen3-asr-1.7b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-1.7b) |
-| **Whisper Base** | 212 MB | 99 languages | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
-| **Whisper Base English** | 212 MB | English | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
-| **Whisper Small** | 634 MB | 99 languages |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
-| **Whisper Medium** | 1.9 GB | 99 languages |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
-| **Whisper Large v3 Turbo** | 970 MB | 99 languages | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
-| **Whisper Large v3** | 3.8 GB | 99 languages | Most accurate Whisper | [🤗 `voixful-whisper-large-v3`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3) |
+| Model | Download size | Languages | Longest single pass | Good for | Hugging Face |
+|---|---|---|---|---|---|
+| **Nemotron Streaming** | 329 MB | English | no limit (streams) | Lowest-latency dictation: words appear while you speak | [🤗 `voixful-nemotron-speech-streaming-en-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b) |
+| **Nemotron 3.5 Streaming** | 1.1 GB | 40 locales, auto-detect | no limit (streams) | Streaming dictation beyond English | [🤗 `voixful-nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b) |
+| **Parakeet TDT v2** | 333 MB | English | 30 s | Small and fast (~70 ms passes) | [🤗 `voixful-parakeet-tdt-0.6b-v2`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v2) |
+| **Parakeet TDT v3** | 368 MB | 25 European languages | 30 s | Small, fast, multilingual | [🤗 `voixful-parakeet-tdt-0.6b-v3`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v3) |
+| **Granite TurboCTC** | 260 MB | English (lowercase, no punctuation) | 30 s | Smallest download, ~70 ms passes | [🤗 `voixful-granite-speech-5.0-470m-turboctc`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-470m-turboctc) |
+| **Granite Speech NAR** | 1.1 GB | en, fr, de, es, pt | 32 s | Accurate live and file transcription | [🤗 `voixful-granite-speech-4.1-2b-nar`](https://huggingface.co/AustinJiangH/voixful-granite-speech-4.1-2b-nar) |
+| **Granite Speech 5.0** | 2.1 GB | en, fr, de, es, pt, ja | 36 s | Punctuated file transcripts | [🤗 `voixful-granite-speech-5.0-2b`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-2b) |
+| **Cohere Transcribe 2 Nano** | 429 MB | 14 languages, auto-detect | 35 s | Multilingual dictation under 1 GB of memory | [🤗 `voixful-cohere-transcribe-2.0-nano`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0-nano) |
+| **Cohere Transcribe 2** | 2.0 GB | 14 languages, auto-detect | 35 s | Best accuracy we ship (WER 4.97) | [🤗 `voixful-cohere-transcribe-2.0`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0) |
+| **Cohere Transcribe (03-2026)** | 1.5 GB | 14 languages | 15 s | Superseded by Cohere Transcribe 2 | convert it yourself (gated upstream) |
+| **Canary-Qwen** | 3.7 GB | English | 36 s | Punctuated file transcripts (slow live) | [🤗 `voixful-canary-qwen-2.5b`](https://huggingface.co/AustinJiangH/voixful-canary-qwen-2.5b) |
+| **Qwen3-ASR 0.6B** | 533 MB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-0.6b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-0.6b) |
+| **Qwen3-ASR 1.7B** | 1.4 GB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-1.7b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-1.7b) |
+| **Whisper Base** | 212 MB | 99 languages | 30 s | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
+| **Whisper Base English** | 212 MB | English | 30 s | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
+| **Whisper Small** | 634 MB | 99 languages | 30 s |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
+| **Whisper Medium** | 1.9 GB | 99 languages | 30 s |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
+| **Whisper Large v3 Turbo** | 970 MB | 99 languages | 30 s | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
+| **Whisper Large v3** | 3.8 GB | 99 languages | 30 s | Most accurate Whisper | [🤗 `voixful-whisper-large-v3`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3) |
 
 **Which one?** Nemotron for the lowest-latency English dictation. Cohere Transcribe 2 for
 the best accuracy or for several languages. Parakeet v2 or Granite TurboCTC for the
 smallest, fastest English models. Granite Speech 5.0 or Canary-Qwen when you want
 punctuated, capitalized transcripts of files.
+
+**Audio length.** Most models take a fixed amount of audio per pass (the *Longest single pass* column). That does not limit how much you can transcribe: longer files are split at quiet moments and the text is joined, and live dictation freezes the first part and keeps going, so nothing is cut off. The catch is that a split can land mid-sentence if there is no pause, and anything decided per pass, such as automatic language detection, is decided again for each piece. The same value is in the registry as `singlePassWindowSeconds`.
 
 **Streaming vs. live mic.** Only Nemotron streams natively: its encoder is cache-aware, so
 words appear *while* you speak. Every other backend is full-context. `mic` still works,
