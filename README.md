@@ -1,22 +1,103 @@
+<div align="center">
+
 # Voixful
 
+**On-device speech-to-text for Apple Silicon, with an API shaped like Apple's `SpeechAnalyzer`.**
+
+19 converted models · 10 backends · runs on the Neural Engine and GPU through Core AI · nothing leaves the Mac
+
+[![Release](https://img.shields.io/github/v/release/AustinJiangH/voixful?color=brightgreen)](https://github.com/AustinJiangH/voixful/releases)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 ![Platform: macOS 27+ · Apple Silicon](https://img.shields.io/badge/platform-macOS%2027%2B%20·%20Apple%20Silicon-lightgrey.svg)
 ![Swift 6](https://img.shields.io/badge/Swift-6-orange.svg)
+[![Models on Hugging Face](https://img.shields.io/badge/🤗%20Hugging%20Face-18%20models-yellow)](https://huggingface.co/AustinJiangH)
 
-A **SpeechAnalyzer-shaped** on-device speech API for Apple Silicon, with local ASR
-backends running through **Core AI** (the WWDC 2026 framework that succeeds Core ML
-for custom models). Mirrors Apple's `SpeechAnalyzer` / `SpeechTranscriber` so
-developers can adopt it with near-mechanical renames — but runs your own model,
-fully on device, on the ANE/GPU.
+[Quick start](#quick-start) · [Models](#models) · [Languages](#languages-and-auto-detect) · [Swift API](#using-the-swift-api) · [Performance](#performance) · [License](#license-dual)
 
-## What's here
+</div>
 
-Model checkpoints ship today across ten backends, spanning six
-architecture families (Parakeet v2 and v3 share the `VoixfulParakeetTDT` backend;
-Cohere, Cohere Transcribe 2 and Whisper are attention encoder-decoders; Canary-Qwen, Qwen3-ASR and
-Granite Speech 5.0 are all SALM). The backend is auto-detected from the `.aimodel`'s function
-signatures — same `transcribe` / `mic` commands for all of them.
+---
+
+Voixful mirrors Apple's `SpeechAnalyzer` / `SpeechTranscriber`, so adopting it is a
+near-mechanical rename, but it runs the model **you** choose, fully on device, through
+**Core AI** (the WWDC 2026 framework that succeeds Core ML for custom models).
+
+- **One API, many models.** Every backend conforms to the same `Transcribing` protocol. The backend is detected from the model file, so the same `transcribe` and `mic` commands work for all of them.
+- **Live dictation and files.** Nemotron streams natively, with partials while you speak. Every other model gets live microphone support through a shared wrapper.
+- **Multilingual.** From English-only models at about 70 ms per pass to 99-language Whisper, with automatic language detection on Cohere Transcribe 2 and Nemotron 3.5.
+- **Small on disk and in memory.** Models are palettized: the Neural Engine keeps the weights compressed at runtime, which cuts disk, memory and latency together.
+- **Ready-made downloads.** Converted models are hosted on [Hugging Face](https://huggingface.co/AustinJiangH); the conversion pipelines are in [`convert/`](convert/).
+
+## Quick start
+
+```sh
+# 1. Build the command-line tool
+git clone https://github.com/AustinJiangH/voixful.git && cd voixful
+swift build -c release
+
+# 2. Download a model from Hugging Face (329 MB; needs the `hf` CLI)
+hf download AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b \
+  --local-dir models/nemotron-speech-streaming-en-0.6b-palette4.aimodel
+
+# 3. Dictate, or transcribe a file
+.build/release/voixful mic        --model models/nemotron-speech-streaming-en-0.6b-palette4.aimodel
+.build/release/voixful transcribe clip.wav --model models/nemotron-speech-streaming-en-0.6b-palette4.aimodel
+```
+
+Each Hugging Face repo holds the contents of one `.aimodel` directory, so download it
+into a folder whose name ends in `.aimodel`. `voixful transcribe` detects the backend from
+the model; override with
+`--backend nemotron|parakeet|cohere|granite|canary|whisper|qwen3|turboctc|granite5|cohere2`
+if needed.
+
+> [!NOTE]
+> **Requirements:** an Apple Silicon Mac, macOS 27 or later, and a Swift 6 toolchain
+> (Xcode 27). Core AI is pre-release: models must be exported with
+> **coreai-torch ≥ 0.4.1** (older exports fail to load from macOS 27 beta 3 on).
+
+Prefer an app? [PrivoVoice](https://github.com/AustinJiangH/PrivoVoice) is a
+push-to-talk dictation app for macOS built on Voixful.
+
+## Models
+
+All converted models live at **[huggingface.co/AustinJiangH](https://huggingface.co/AustinJiangH)**.
+
+| Model | Download size | Languages | Good for | Hugging Face |
+|---|---|---|---|---|
+| **Nemotron Streaming** | 329 MB | English | Lowest-latency dictation: words appear while you speak | [🤗 `voixful-nemotron-speech-streaming-en-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b) |
+| **Nemotron 3.5 Streaming** | 1.1 GB | 40 locales, auto-detect | Streaming dictation beyond English | [🤗 `voixful-nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b) |
+| **Parakeet TDT v2** | 333 MB | English | Small and fast (~70 ms passes) | [🤗 `voixful-parakeet-tdt-0.6b-v2`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v2) |
+| **Parakeet TDT v3** | 368 MB | 25 European languages | Small, fast, multilingual | [🤗 `voixful-parakeet-tdt-0.6b-v3`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v3) |
+| **Granite TurboCTC** | 260 MB | English (lowercase, no punctuation) | Smallest download, ~70 ms passes | [🤗 `voixful-granite-speech-5.0-470m-turboctc`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-470m-turboctc) |
+| **Granite Speech NAR** | 1.1 GB | en, fr, de, es, pt | Accurate live and file transcription | [🤗 `voixful-granite-speech-4.1-2b-nar`](https://huggingface.co/AustinJiangH/voixful-granite-speech-4.1-2b-nar) |
+| **Granite Speech 5.0** | 2.1 GB | en, fr, de, es, pt, ja | Punctuated file transcripts | [🤗 `voixful-granite-speech-5.0-2b`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-2b) |
+| **Cohere Transcribe 2 Nano** | 429 MB | 14 languages, auto-detect | Multilingual dictation under 1 GB of memory | [🤗 `voixful-cohere-transcribe-2.0-nano`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0-nano) |
+| **Cohere Transcribe 2** | 2.0 GB | 14 languages, auto-detect | Best accuracy we ship (WER 4.97) | [🤗 `voixful-cohere-transcribe-2.0`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0) |
+| **Cohere Transcribe (03-2026)** | 1.5 GB | 14 languages | Superseded by Cohere Transcribe 2 | convert it yourself (gated upstream) |
+| **Canary-Qwen** | 3.7 GB | English | Punctuated file transcripts (slow live) | [🤗 `voixful-canary-qwen-2.5b`](https://huggingface.co/AustinJiangH/voixful-canary-qwen-2.5b) |
+| **Qwen3-ASR 0.6B** | 533 MB | 52 languages | Wide language coverage, files | [🤗 `voixful-qwen3-asr-0.6b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-0.6b) |
+| **Qwen3-ASR 1.7B** | 1.4 GB | 52 languages | Wide language coverage, files | [🤗 `voixful-qwen3-asr-1.7b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-1.7b) |
+| **Whisper Base** | 212 MB | 99 languages | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
+| **Whisper Base English** | 212 MB | English | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
+| **Whisper Small** | 634 MB | 99 languages |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
+| **Whisper Medium** | 1.9 GB | 99 languages |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
+| **Whisper Large v3 Turbo** | 970 MB | 99 languages | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
+| **Whisper Large v3** | 3.8 GB | 99 languages | Most accurate Whisper | [🤗 `voixful-whisper-large-v3`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3) |
+
+**Which one?** Nemotron for the lowest-latency English dictation. Cohere Transcribe 2 for
+the best accuracy or for several languages. Parakeet v2 or Granite TurboCTC for the
+smallest, fastest English models. Granite Speech 5.0 or Canary-Qwen when you want
+punctuated, capitalized transcripts of files.
+
+**Streaming vs. live mic.** Only Nemotron streams natively: its encoder is cache-aware, so
+words appear *while* you speak. Every other backend is full-context. `mic` still works,
+because the live wrapper re-transcribes the growing utterance and commits chunks at silence
+gaps, but the refresh rate is that model's full-pass latency.
+
+<details>
+<summary><b>Architectures, upstream checkpoints and error rates</b></summary>
+
+<br>
 
 | Model | Params | Architecture | Native streaming | Live mic | Languages | WER¹ |
 |---|---|---|---|---|---|---|
@@ -44,63 +125,30 @@ signatures — same `transcribe` / `mic` commands for all of them.
 
 ⁶ Cohere Transcribe 2 (released 2026-12-07, Apache-2.0) — **converted and validated on-device** (`convert/cohere-transcribe-2`, palette8 encoder + decoder; Nano 429 MB, 2.0 2050 MB; published on Hugging Face as `AustinJiangH/voixful-cohere-transcribe-2.0-nano` and `AustinJiangH/voixful-cohere-transcribe-2.0`). On the upstream test clips (2 FLEURS clips × 14 languages + the en fixture) the 2.0 asset is token-identical to upstream transformers on 29/29 and Nano on 25/29 (the rest differ by one word or punctuation mark; mean WER vs upstream 0.23%). Transcripts default to the model's `clean` mode (no fillers/repetitions; `VOIXFUL_COHERE2_MODE=verbatim` for upstream's verbatim). **Language:** the locale picks the decoder's language token; `--language auto` / `Locale.autoDetect` lets the model detect it, separately in every pass (each ~30 s long-form chunk, each live refresh). **Limit: a language switch inside one pass can lose a whole sentence** — upstream transformers does the same; auto works best when each language runs for a while (tens of seconds). On an 81 s en→de→ja→fr→zh recording (10/10/10/24/25 s), auto dropped the English and the Japanese sentence on both sizes in batch, because the first ~31 s pass holds three languages and the model kept only the German (upstream: identical); the French and Chinese, each alone in a pass, came out right. A locale outside the 14 languages (e.g. `ru-RU`) is not an error: it silently falls back to auto-detect (`Cohere2Engine.isSupported(_:)` tells you); `yue` (Cantonese) and `cmn` map to the single Chinese token, trained on Mandarin. The default stays **explicit** (the locale), by measurement: on ≥10 s single-language clips auto matches explicit (Nano 26/29, 2.0 28/29 token-identical to upstream auto), but on 1–3.5 s phrases auto mis-detects (mixed error rate Nano 0.50 / 2.0 0.22 vs 0.09 / 0.04 explicit — e.g. German or Korean phrases in the wrong language) and on 3–5 s intra-sentence code-switching explicit was also better (0.25 / 0.19 vs 0.41 / 0.35 auto). Auto shines on long recordings whose language changes about as often as the passes (a 75 s en→de→fr clip with one language per pass is fully correct in auto, also live). The model reports no detected language, so `detectedLanguage` stays nil. See `convert/cohere-transcribe-2/README.md` for the full measurements and limits.
 
-**Streaming vs. live mic.** Only Nemotron streams natively (its encoder is
-cache-aware, so words appear *while* you speak). Every other backend is
-full-context: `mic` still works — the live wrapper re-transcribes the growing
-utterance and commits chunks at silence gaps — but the refresh cadence is the
-backend's full-pass latency. Practically: Nemotron for lowest-latency dictation,
-Granite for the most accurate live+file balance, Parakeet v2 for the smallest
-footprint, Canary-Qwen when you want punctuated + capitalized file transcripts.
+</details>
 
-The Swift package layers them behind one model-agnostic façade:
+## Languages and auto-detect
 
-- **`VoixfulSpeech`** — the brand core (model-agnostic): `VoixfulAnalyzer`, the
-  `VoixfulSpeechModule` / `Transcribing` protocols, `AnalyzerInput`,
-  `TranscriptionResult`. Depends on no model.
-- **`VoixfulEngine`** — the engines themselves, organized per architecture under
-  `Nemotron/`, `Parakeet/`, `Cohere/`, `Granite/`, `Granite5/`, `TurboCTC/`, `Canary/`, `Whisper/`, `Qwen3ASR/`, `Cohere2/`, and `Shared/`.
-- **`VoixfulNemotronStreaming`** / **`VoixfulParakeetTDT`** / **`VoixfulCohereTranscribe`**
-  / **`VoixfulGraniteNAR`** / **`VoixfulGraniteTurboCTC`** / **`VoixfulCanaryQwen`** / **`VoixfulWhisper`**
-  / **`VoixfulQwen3ASR`** / **`VoixfulGraniteSpeech5`** / **`VoixfulCohereTranscribe2`** — thin
-  per-architecture façade targets, each exposing a `Transcribing` conformer over its engine.
-- **`VoixfulFullContext`** — the live-mic wrapper for the non-streaming backends
-  (`LiveFullContextTranscriber`): re-transcribes the growing utterance on a
-  throttle and commits at silence gaps, giving Parakeet/Cohere/Granite/Canary a
-  streaming-like `mic` experience.
-- **`VoixfulTUI`** — a reusable live-mic terminal UI (used by the CLI; works for
-  any backend).
-- **`VoixfulCLI`** — the `voixful` executable: `transcribe`, `mic`, `languages`.
-- **`convert/`** — the Python pipelines that produce the Core AI `.aimodel` assets
-  (upstream checkpoint → `torch.export` → `coreai_torch`), one dir per model, incl.
-  **encoder compression**.
-
-## Requirements
-
-- **Apple Silicon Mac** (M-series) — the ANE/GPU paths assume it.
-- **macOS 27** or later — Core AI is the WWDC 2026 runtime (`.macOS("27.0")` in
-  `Package.swift`).
-- **Swift 6 toolchain** (Xcode 27 / the matching command-line tools).
-- A converted **`.aimodel`** for at least one backend — download it from Hugging
-  Face (see [Distribution](#distribution)) or build it with `convert/`.
-
-Core AI is pre-release: assets must be exported with **coreai-torch ≥ 0.4.1**
-(0.4.0-era exports fail to load from macOS 27 beta 3 on).
-
-## Quick start
+Pick the language with `--language <locale>` (for example `--language de-DE`), or let the
+model detect it with `--language auto` (in Swift, `Locale.autoDetect`). Auto-detect is
+supported by **Cohere Transcribe 2** and **Nemotron 3.5**; a named language is the default.
 
 ```sh
-swift build -c release
-.build/release/voixful mic        --model path/to/nemotron-speech-streaming-en-0.6b-palette4.aimodel   # live mic
-.build/release/voixful transcribe clip.wav --model path/to/nemotron-speech-streaming-en-0.6b-palette4.aimodel
-.build/release/voixful languages
+voixful transcribe interview.wav --model cohere-transcribe-2.0-palette8.aimodel --language auto
 ```
 
-`voixful transcribe` **auto-detects** the backend from the `.aimodel`; override
-with `--backend nemotron|parakeet|cohere|granite|canary|whisper|qwen3|turboctc|granite5|cohere2` if needed.
+> [!IMPORTANT]
+> **Limits of auto-detect on Cohere Transcribe 2, as measured:**
+> - It detects separately in each pass of about 30 seconds, so a recording that changes
+>   language every so often comes out right (a 75 s English → German → French clip was
+>   fully correct).
+> - **A language switch inside one pass can lose a whole sentence.** Cohere's own code
+>   behaves the same. It works best when each language runs for tens of seconds.
+> - Phrases under about 4 seconds are detected less reliably than with a named language.
+> - The model does not report which language it detected.
 
-The model `.aimodel` is **not** committed (it's gitignored, ~hundreds of MB to
-GBs). Get it from Hugging Face (see [Distribution](#distribution)) or regenerate
-it with `convert/` (see `convert/README.md`).
+Details and the full measurements are in
+[`convert/cohere-transcribe-2/README.md`](convert/cohere-transcribe-2/README.md).
 
 ## Using the Swift API
 
@@ -160,6 +208,70 @@ is a near-mechanical rename — swap `NemotronStreamingTranscriber` for
 protocols, `AnalyzerInput`, `TranscriptionResult`, `ReportingOption`,
 `ResultAttributeOption`. `VoixfulCLI/main.swift` is a full worked example.
 
+## Package layout
+
+The Swift package layers the engines behind one model-agnostic façade:
+
+- **`VoixfulSpeech`** — the brand core (model-agnostic): `VoixfulAnalyzer`, the
+  `VoixfulSpeechModule` / `Transcribing` protocols, `AnalyzerInput`,
+  `TranscriptionResult`. Depends on no model.
+- **`VoixfulEngine`** — the engines themselves, organized per architecture under
+  `Nemotron/`, `Parakeet/`, `Cohere/`, `Granite/`, `Granite5/`, `TurboCTC/`, `Canary/`, `Whisper/`, `Qwen3ASR/`, `Cohere2/`, and `Shared/`.
+- **`VoixfulNemotronStreaming`** / **`VoixfulParakeetTDT`** / **`VoixfulCohereTranscribe`**
+  / **`VoixfulGraniteNAR`** / **`VoixfulGraniteTurboCTC`** / **`VoixfulCanaryQwen`** / **`VoixfulWhisper`**
+  / **`VoixfulQwen3ASR`** / **`VoixfulGraniteSpeech5`** / **`VoixfulCohereTranscribe2`** — thin
+  per-architecture façade targets, each exposing a `Transcribing` conformer over its engine.
+- **`VoixfulFullContext`** — the live-mic wrapper for the non-streaming backends
+  (`LiveFullContextTranscriber`): re-transcribes the growing utterance on a
+  throttle and commits at silence gaps, giving Parakeet/Cohere/Granite/Canary a
+  streaming-like `mic` experience.
+- **`VoixfulTUI`** — a reusable live-mic terminal UI (used by the CLI; works for
+  any backend).
+- **`VoixfulCLI`** — the `voixful` executable: `transcribe`, `mic`, `languages`.
+- **`convert/`** — the Python pipelines that produce the Core AI `.aimodel` assets
+  (upstream checkpoint → `torch.export` → `coreai_torch`), one dir per model, incl.
+  **encoder compression**.
+
+<details>
+<summary><b>Repository tree</b></summary>
+
+```
+voixful/
+├── Package.swift
+├── LICENSE                     # Apache-2.0 (code only)
+├── NOTICE                      # attributions (incl. the model-weights split)
+├── MODEL_CARD.md               # for the Hugging Face model upload
+├── Sources/
+│   ├── VoixfulSpeech/          # brand core (analyzer + protocols + types)
+│   ├── VoixfulTUI/             # reusable live-mic terminal UI
+│   ├── VoixfulEngine/          # engines: Nemotron/ Parakeet/ Cohere/ Granite/ Granite5/ TurboCTC/ Canary/ Whisper/ Qwen3ASR/ Cohere2/ Shared/
+│   ├── VoixfulNemotronStreaming/   # NemotronStreamingTranscriber : Transcribing
+│   ├── VoixfulParakeetTDT/         # ParakeetTDTTranscriber : Transcribing
+│   ├── VoixfulCohereTranscribe/    # CohereTranscriber : Transcribing
+│   ├── VoixfulGraniteNAR/          # GraniteTranscriber : Transcribing
+│   ├── VoixfulGraniteTurboCTC/     # TurboCTCTranscriber : Transcribing
+│   ├── VoixfulCanaryQwen/          # CanaryTranscriber : Transcribing
+│   ├── VoixfulWhisper/             # WhisperTranscriber : Transcribing
+│   ├── VoixfulQwen3ASR/            # Qwen3ASRTranscriber : Transcribing
+│   ├── VoixfulCohereTranscribe2/   # Cohere2Transcriber : Transcribing
+│   ├── VoixfulGraniteSpeech5/      # Granite5Transcriber : Transcribing
+│   ├── VoixfulFullContext/         # LiveFullContextTranscriber (live mic for the above)
+│   └── VoixfulCLI/             # `voixful` executable
+├── convert/                    # model conversion, one dir per model
+│   ├── nemotron-streaming/     # NeMo → coreai_torch → .aimodel (+ --quantize)
+│   ├── parakeet-tdt/           # full-context TDT pipeline
+│   ├── cohere-transcribe/      # attention encoder-decoder pipeline
+│   ├── granite-speech/         # CTC + single-pass LLM editor (NAR) pipeline
+│   ├── canary-qwen/            # SALM (Conformer + Qwen3) pipeline
+│   ├── granite-speech-5/       # SALM (Conformer + Q-Former + Granite LLM) pipeline
+│   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline (0.6B + 1.7B)
+│   ├── cohere-transcribe-2/    # AED (FastConformer + GQA decoder) pipeline (Nano + 2.0)
+│   └── whisper/                # attention encoder-decoder pipeline (fixed 30 s)
+├── Tests/ · scripts/ · fixtures/
+```
+
+</details>
+
 ## Building & testing
 
 ```sh
@@ -170,7 +282,7 @@ swift test                      # unit tests (fixture-gated tests XCTSkip when
 scripts/verify-backends.sh      # end-to-end smoke across the installed backends
 ```
 
-## Models & compression
+## Compression
 
 The encoder can be compressed via `convert.py --quantize`. Measured on M5 Pro
 (`sample.wav`, streaming):
@@ -185,7 +297,7 @@ The encoder can be compressed via `convert.py --quantize`. Measured on M5 Pro
 (just-in-time decompression), so it cuts **disk + RAM + latency**, not just disk.
 Linear INT8 cuts disk only. See `convert/README.md` for the recipe and `MODEL_CARD.md`.
 
-## Performance knobs & measured baselines
+## Performance
 
 Assets must be exported with **coreai-torch ≥ 0.4.1** — 0.4.0-era exports fail
 to load from macOS 27 beta 3 on ("Failed to convert to versioned IR").
@@ -225,50 +337,15 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
   is **placement-, kernel-count-, weight-bandwidth-, and payload-invariant** —
   default auto-partition is already optimal; don't chase pins without new evidence.
 
-## Repo layout
-
-```
-voixful/
-├── Package.swift
-├── LICENSE                     # Apache-2.0 (code only)
-├── NOTICE                      # attributions (incl. the model-weights split)
-├── MODEL_CARD.md               # for the Hugging Face model upload
-├── Sources/
-│   ├── VoixfulSpeech/          # brand core (analyzer + protocols + types)
-│   ├── VoixfulTUI/             # reusable live-mic terminal UI
-│   ├── VoixfulEngine/          # engines: Nemotron/ Parakeet/ Cohere/ Granite/ Granite5/ TurboCTC/ Canary/ Whisper/ Qwen3ASR/ Cohere2/ Shared/
-│   ├── VoixfulNemotronStreaming/   # NemotronStreamingTranscriber : Transcribing
-│   ├── VoixfulParakeetTDT/         # ParakeetTDTTranscriber : Transcribing
-│   ├── VoixfulCohereTranscribe/    # CohereTranscriber : Transcribing
-│   ├── VoixfulGraniteNAR/          # GraniteTranscriber : Transcribing
-│   ├── VoixfulGraniteTurboCTC/     # TurboCTCTranscriber : Transcribing
-│   ├── VoixfulCanaryQwen/          # CanaryTranscriber : Transcribing
-│   ├── VoixfulWhisper/             # WhisperTranscriber : Transcribing
-│   ├── VoixfulQwen3ASR/            # Qwen3ASRTranscriber : Transcribing
-│   ├── VoixfulCohereTranscribe2/   # Cohere2Transcriber : Transcribing
-│   ├── VoixfulGraniteSpeech5/      # Granite5Transcriber : Transcribing
-│   ├── VoixfulFullContext/         # LiveFullContextTranscriber (live mic for the above)
-│   └── VoixfulCLI/             # `voixful` executable
-├── convert/                    # model conversion, one dir per model
-│   ├── nemotron-streaming/     # NeMo → coreai_torch → .aimodel (+ --quantize)
-│   ├── parakeet-tdt/           # full-context TDT pipeline
-│   ├── cohere-transcribe/      # attention encoder-decoder pipeline
-│   ├── granite-speech/         # CTC + single-pass LLM editor (NAR) pipeline
-│   ├── canary-qwen/            # SALM (Conformer + Qwen3) pipeline
-│   ├── granite-speech-5/       # SALM (Conformer + Q-Former + Granite LLM) pipeline
-│   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline (0.6B + 1.7B)
-│   ├── cohere-transcribe-2/    # AED (FastConformer + GQA decoder) pipeline (Nano + 2.0)
-│   └── whisper/                # attention encoder-decoder pipeline (fixed 30 s)
-├── Tests/ · scripts/ · fixtures/
-```
-
-## Distribution
+## Publishing models
 
 - **Code → GitHub** (this repo).
-- **Model weights → Hugging Face** — `.aimodel` files are large binaries; HF is
-  built for them (LFS, model cards, versioning). GitHub is poor for >100 MB blobs.
-  Publish the `.aimodel` (with `pieces.txt` bundled inside it) + `MODEL_CARD.md`
-  to an HF model repo and have the convert pipeline / a download step fetch it.
+- **Model weights → Hugging Face.** `.aimodel` files are large binaries, and Hugging Face
+  is built for them. Each model has its own repo under
+  [`AustinJiangH`](https://huggingface.co/AustinJiangH), named `voixful-<model id>`, holding
+  the `.aimodel` contents and a model card. The registry in
+  [`Sources/VoixfulEngine/Resources/models.json`](Sources/VoixfulEngine/Resources/models.json)
+  records the repo and file name for each model.
 
 ## Contributing
 
