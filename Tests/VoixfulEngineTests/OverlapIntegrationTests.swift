@@ -230,8 +230,13 @@ final class OverlapIntegrationTests: XCTestCase {
 // partial — what a live user sees while the utterance grows, including the
 // short early refreshes and the head commits (each committed head and the tail
 // detect their language independently). Gated on VOIXFUL_COHERE2_MODEL and
-// VOIXFUL_COHERE2_LIVE_CLIP (a 16 kHz WAV); VOIXFUL_COHERE2_LIVE_EXPECT may list
-// `|`-separated substrings the final transcript must contain.
+// VOIXFUL_COHERE2_LIVE_CLIP (a 16 kHz WAV). Always asserts that partials were
+// emitted, the final is non-empty, and the final keeps at least
+// VOIXFUL_COHERE2_LIVE_MIN_RECALL (default 0.5) of the batch auto-detect
+// transcript's tokens (words; Han/kana characters count one each) — live may
+// lose a sentence at a language switch the batch pass kept, but not most of
+// the clip. VOIXFUL_COHERE2_LIVE_EXPECT may additionally list `|`-separated
+// substrings the final transcript must contain.
 final class Cohere2LiveAutoTests: XCTestCase {
     func testLiveAutoDetectOnMixedClip() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -244,19 +249,24 @@ final class Cohere2LiveAutoTests: XCTestCase {
         try file.read(into: buf)
         let audio = try AudioInputConverter().convert(buf)
 
+        // Batch auto-detect reference on the same engine.
+        let engine = try await Cohere2Engine(modelURL: url, piecesURL: url)
+        let batch = try await LongForm.transcribe(audio: audio, with: engine, locale: .autoDetect)
+        Self.log("[live-auto] batch: \(batch)")
+
         let live = LiveFullContextTranscriber<Cohere2Engine>(
-            modelURL: url, piecesURL: url, locale: .autoDetect, refreshStrideMS: 700)
+            engine: engine, piecesURL: url, locale: .autoDetect, refreshStrideMS: 700)
         try await live.prepare()
         let t0 = CFAbsoluteTimeGetCurrent()
-        let collector = Task { () throws -> String in
-            var final = ""
+        let collector = Task { () throws -> (final: String, partials: Int) in
+            var final = "", partials = 0
             for try await r in live.results {
                 let text = String(r.text.characters)
-                if r.isFinal { final = text }
-                print(String(format: "[live-auto] t=%5.1fs %@ %@", CFAbsoluteTimeGetCurrent() - t0,
+                if r.isFinal { final = text } else if !text.isEmpty { partials += 1 }
+                Self.log(String(format: "[live-auto] t=%5.1fs %@ %@", CFAbsoluteTimeGetCurrent() - t0,
                              r.isFinal ? "FINAL" : "part ", text))
             }
-            return final
+            return (final, partials)
         }
         let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
         let step = 8_000   // 0.5 s buffers, fed every 0.1 s
@@ -273,9 +283,51 @@ final class Cohere2LiveAutoTests: XCTestCase {
             i += n
         }
         try await live.finalize()
-        let final = try await collector.value
+        let (final, partials) = try await collector.value
+
+        XCTAssertGreaterThan(partials, 0, "no volatile partials while the clip streamed")
+        XCTAssertFalse(batch.isEmpty, "batch auto-detect transcript is empty")
+        XCTAssertFalse(final.isEmpty, "live final transcript is empty")
+        let minRecall = Double(env["VOIXFUL_COHERE2_LIVE_MIN_RECALL"] ?? "") ?? 0.5
+        let recall = Self.tokenRecall(reference: batch, hypothesis: final)
+        Self.log(String(format: "[live-auto] live final keeps %.0f%% of the batch tokens", recall * 100))
+        XCTAssertGreaterThanOrEqual(recall, minRecall, "live final lost most of the batch transcript:\n"
+                                    + "  batch: \(batch)\n  live:  \(final)")
         for expect in (env["VOIXFUL_COHERE2_LIVE_EXPECT"] ?? "").split(separator: "|") where !expect.isEmpty {
             XCTAssertTrue(final.contains(expect), "final transcript lacks '\(expect)': \(final)")
         }
+    }
+
+    /// stderr, unbuffered: stdout `print` from a long test can be lost when
+    /// the output is piped.
+    static func log(_ line: String) {
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+    }
+
+    /// Lowercased words with punctuation stripped; Han / kana characters are
+    /// one token each (no spaces in zh / ja).
+    static func tokens(_ text: String) -> [String] {
+        var out: [String] = [], word = ""
+        func flush() { if !word.isEmpty { out.append(word); word = "" } }
+        for ch in text.lowercased() {
+            let v = ch.unicodeScalars.first!.value
+            let cjk = (0x3040...0x30FF).contains(v) || (0x3400...0x4DBF).contains(v) || (0x4E00...0x9FFF).contains(v)
+            if cjk { flush(); out.append(String(ch)) }
+            else if ch.isLetter || ch.isNumber { word.append(ch) }
+            else { flush() }
+        }
+        flush()
+        return out
+    }
+
+    /// Fraction of `reference`'s tokens (as a multiset) found in `hypothesis`.
+    static func tokenRecall(reference: String, hypothesis: String) -> Double {
+        let ref = tokens(reference)
+        guard !ref.isEmpty else { return 1 }
+        var have: [String: Int] = [:]
+        for t in tokens(hypothesis) { have[t, default: 0] += 1 }
+        var hit = 0
+        for t in ref where (have[t] ?? 0) > 0 { have[t]! -= 1; hit += 1 }
+        return Double(hit) / Double(ref.count)
     }
 }

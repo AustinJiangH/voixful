@@ -20,10 +20,23 @@ final class BackendMetadataTests: XCTestCase {
     }
 
     func testEveryBackendIsClassified() {
-        // A window value (or explicit nil) is defined for every case — a new
-        // backend must decide its window rather than crash/default silently.
+        // Every case has a deliberately chosen window: nil only for the
+        // streaming backend, else a positive single-pass length. The expected
+        // table must list every case, so a new backend fails here until its
+        // window is decided (and its value checked).
+        let expected: [ModelBackend: Double?] = [
+            .nemotron: nil, .parakeet: 30, .cohere: 15, .granite: 32, .canary: 36,
+            .whisper: 30, .qwen3: 30, .turboctc: 30, .granite5: 36, .cohere2: 35,
+        ]
+        XCTAssertEqual(Set(expected.keys), Set(ModelBackend.allCases), "a backend is missing from the table")
         for backend in ModelBackend.allCases {
-            _ = backend.singlePassWindowSeconds
+            let window = backend.singlePassWindowSeconds
+            XCTAssertEqual(window, expected[backend] ?? nil, "\(backend)")
+            if backend == .nemotron {
+                XCTAssertNil(window, "streaming backend has no single-pass window")
+            } else {
+                XCTAssertGreaterThan(window ?? 0, 0, "\(backend) needs a positive window")
+            }
         }
     }
 }
