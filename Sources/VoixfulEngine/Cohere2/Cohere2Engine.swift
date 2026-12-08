@@ -331,7 +331,10 @@ public actor Cohere2Engine {
             prompt: prompt, encLen: Self.encoderFrames(melFrames: used),
             crossK: crossK, crossV: crossV)
         let tDec = CFAbsoluteTimeGetCurrent()
-        let text = detokenizer.decode(ids).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Lossy: 128 raw-byte fallback tokens mean a decode cut at the position
+        // cap or by the repetition guard can end mid-character; drop only the
+        // broken bytes instead of the whole chunk.
+        let text = detokenizer.decodeLossy(ids).trimmingCharacters(in: .whitespacesAndNewlines)
 
         if Self.trace {
             let line = String(

@@ -72,4 +72,25 @@ final class Cohere2Tests: XCTestCase {
         XCTAssertEqual(LongForm.join("안녕하세요.", "반갑습니다"), "안녕하세요. 반갑습니다")
         XCTAssertEqual(LongForm.join("我用 Swift", "写代码"), "我用 Swift 写代码")
     }
+
+    func testLossyDetokenizeKeepsTextAroundBrokenBytes() throws {
+        // tokens: "Hi ", the three UTF-8 bytes of 你 as separate byte-fallback
+        // tokens, a stray 0xFF, "!"
+        let table: [[UInt8]] = [Array("Hi ".utf8), [0xE4], [0xBD], [0xA0], [0xFF], Array("!".utf8)]
+        let json: [String: Any] = ["format": 1, "tokens_b64": table.map { Data($0).base64EncodedString() }]
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cohere2-tokens-\(UUID().uuidString).json")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let d = try GraniteBPEDetokenizer(tokensURL: url)
+
+        XCTAssertEqual(d.decodeLossy([0, 1, 2, 3, 5]), "Hi 你!")           // byte tokens assemble
+        XCTAssertEqual(d.decodeLossy([0, 1, 2, 3, 1, 2]), "Hi 你")         // cut mid-character
+        XCTAssertEqual(d.decodeLossy([0, 4, 5]), "Hi !")                    // stray inner byte
+        XCTAssertEqual(d.decodeLossy([0, 1, 5, 1, 2, 3]), "Hi !你")         // truncated lead mid-text
+        XCTAssertEqual(d.decodeLossy([]), "")
+        // strict decode (the other backends) is unchanged: all-or-nothing
+        XCTAssertEqual(d.decode([0, 1, 2, 3, 5]), "Hi 你!")
+        XCTAssertEqual(d.decode([0, 1, 2, 3, 1, 2]), "")
+    }
 }
