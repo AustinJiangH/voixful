@@ -42,7 +42,7 @@ struct Transcribe: AsyncParsableCommand {
     @Option(help: "Path to the .aimodel directory.")
     var model: String
 
-    @Option(help: "Force the model architecture (nemotron/parakeet/cohere/granite/canary/whisper/qwen3/turboctc/granite5). Default: auto-detect from the model.")
+    @Option(help: "Force the model architecture (nemotron/parakeet/cohere/granite/canary/whisper/qwen3/turboctc/granite5/cohere2). Default: auto-detect from the model.")
     var backend: ModelBackend?
 
     @Option(help: "SentencePiece vocab for parakeet/cohere/granite/canary. Default: sibling 'pieces.txt' of the model.")
@@ -51,7 +51,11 @@ struct Transcribe: AsyncParsableCommand {
     @Option(help: "Write the transcript here (default: stdout).")
     var output: String?
 
-    @Option(name: .shortAndLong, help: "BCP-47 locale, e.g. en-US.")
+    @Option(name: .shortAndLong, help: ArgumentHelp(
+        "BCP-47 locale, e.g. en-US, de-DE, ja-JP; or `auto` to detect the language.",
+        discussion: "Multilingual backends prompted with a language (nemotron 3.5, cohere2) "
+            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it, and lets "
+            + "cohere2 switch languages mid-utterance. Other backends ignore it."))
     var language: String = "en-US"
 
     @Option(help: "Nemotron streaming chunk size in ms (80, 160, 320, 560, 1120).")
@@ -187,7 +191,11 @@ struct Mic: AsyncParsableCommand {
     @Option(help: "Path to the .aimodel directory.")
     var model: String
 
-    @Option(name: .shortAndLong, help: "BCP-47 locale, e.g. en-US.")
+    @Option(name: .shortAndLong, help: ArgumentHelp(
+        "BCP-47 locale, e.g. en-US, de-DE, ja-JP; or `auto` to detect the language.",
+        discussion: "Multilingual backends prompted with a language (nemotron 3.5, cohere2) "
+            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it, and lets "
+            + "cohere2 switch languages mid-utterance. Other backends ignore it."))
     var language: String = "en-US"
 
     @Option(help: "Streaming chunk size in ms (80, 160, 320, 560, 1120).")

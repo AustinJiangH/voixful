@@ -98,6 +98,18 @@ def _palettize(module: torch.nn.Module, example_inputs: tuple, kind: str, worker
     pp.finalize()   # in place (parametrized modules)
 
 
+class _Conv1dHandle(torch.nn.Module):
+    """Palettization handle for the encoder's Conv1d modules alone (shared
+    objects, palettized in place). Never exported."""
+
+    def __init__(self, convs: list[torch.nn.Conv1d]):
+        super().__init__()
+        self.convs = torch.nn.ModuleList(convs)
+
+    def forward(self) -> torch.Tensor:
+        return sum(c(torch.zeros(1, c.in_channels, 16)).sum() for c in self.convs)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cohere2-convert")
     ap.add_argument("--model", default="nano", help="nano | 2.0 (or a HF repo id)")
@@ -107,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="encoder (+ projector) palettization")
     ap.add_argument("--decoder-quantize", choices=["same", "none", *PRESETS], default="same",
                     help="decoder palettization (incl. its cross-attention K/V projections)")
+    ap.add_argument("--conv-quantize", choices=["auto", "same", "none", *PRESETS], default="auto",
+                    help="encoder Conv1d modules (conv-module pointwise/depthwise); 'auto' = palette8 "
+                         "when --quantize is palette6 (6-bit palettized Conv1d fails to specialize "
+                         "on GPU/ANE: 'mps.permute' type inference), else same as --quantize")
     ap.add_argument("--check-wav", nargs="*", default=None,
                     help="post-palettize torch self-check clips (default: calibration clips)")
     ap.add_argument("--workers", type=int, default=8)
@@ -148,13 +164,23 @@ def main(argv: list[str] | None = None) -> int:
                                torch.tensor([t_max], dtype=torch.int32), ck, ck.clone()), dec_q, args.workers)
         _palettize(Cohere2CrossKVForCoreAI(model), (torch.zeros(1, 4, h.hidden_size),), dec_q, args.workers)
         print(f"palettized decoder ({dec_q}) in {time.time() - t0:.0f}s")
+    conv_q = args.conv_quantize
+    if conv_q == "auto":
+        conv_q = "palette8" if args.quantize == "palette6" else "same"
+    if conv_q == "same":
+        conv_q = args.quantize
     if args.quantize != "none":
         t0 = time.time()
         skip = [f"cross.{i}.{p}" for i in range(cfg.decoder_config.num_hidden_layers)
                 for p in ("q_proj", "k_proj", "v_proj", "o_proj")]
+        convs = {n: m for n, m in big.named_modules() if isinstance(m, torch.nn.Conv1d)}
+        if conv_q != args.quantize:
+            skip += list(convs)
+            if conv_q != "none":
+                _palettize(_Conv1dHandle(list(convs.values())), (), conv_q, args.workers)
         _palettize(big, (torch.zeros(1, big.n_mels, big.frames), torch.tensor([big.frames], dtype=torch.int32)),
                    args.quantize, args.workers, skip=skip)
-        print(f"palettized encoder ({args.quantize}) in {time.time() - t0:.0f}s")
+        print(f"palettized encoder ({args.quantize}; Conv1d {conv_q}) in {time.time() - t0:.0f}s")
 
     # 3. Self-check the compressed torch pipeline (the exact exported graphs).
     checks = args.check_wav if args.check_wav is not None else clips
@@ -220,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         "t_max": t_max,
         "encoder_quantize": args.quantize,
         "decoder_quantize": dec_q,
+        "conv_quantize": conv_q if args.quantize != "none" else "none",
         # decoder prompt = prompt_prefix + [mode id] + [language id or unklang]
         "prompt_prefix": prefix,
         "default_mode": DEFAULT_MODE,

@@ -16,6 +16,7 @@ final class BackendMetadataTests: XCTestCase {
         XCTAssertEqual(ModelBackend.granite.singlePassWindowSeconds, 32)
         XCTAssertEqual(ModelBackend.canary.singlePassWindowSeconds, 36)
         XCTAssertEqual(ModelBackend.granite5.singlePassWindowSeconds, 36)
+        XCTAssertEqual(ModelBackend.cohere2.singlePassWindowSeconds, 35)
     }
 
     func testEveryBackendIsClassified() {

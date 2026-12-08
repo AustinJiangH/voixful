@@ -1112,6 +1112,86 @@
         "revision": "main",
         "assetName": "granite-speech-5.0-2b-palette4.aimodel"
       }
+    },
+    {
+      "id": "cohere-transcribe-2.0-nano",
+      "displayName": "Cohere Transcribe 2 Nano",
+      "backend": "cohere2",
+      "architecture": "attention encoder-decoder (FastConformer + GQA Transformer decoder)",
+      "upstreamRepo": "CohereLabs/cohere-transcribe-2.0-nano",
+      "streaming": false,
+      "languages": [
+        "en",
+        "fr",
+        "de",
+        "es",
+        "it",
+        "pt",
+        "nl",
+        "pl",
+        "el",
+        "ar",
+        "zh",
+        "ja",
+        "ko",
+        "vi"
+      ],
+      "params": "0.45B",
+      "convertedSizeMB": 429,
+      "singlePassWindowSeconds": 35,
+      "accuracy": 7,
+      "speed": 7,
+      "shortDescription": "Small, fast 14-language AED with punctuation; pick a locale or auto-detect (incl. code-switching).",
+      "wer": 5.77,
+      "license": "Apache-2.0",
+      "excludeFromDownloads": true,
+      "notes": "Converted via convert/cohere-transcribe-2 (--model nano) and validated on-device on M5 Pro: palette8 encoder + palette8 decoder. On the upstream test clips (2 FLEURS clips x 14 languages + the en fixture) the asset matches upstream transformers token-for-token on 25/29 and differs by one word / one punctuation mark on the rest (mean WER vs upstream 0.23%); palette4 drifts on ~half the clips and 6-bit encoder weights are decompressed at load (7.9 GB RSS). convertedSizeMB is measured (du -sm). speed 7 is measured: warm pass ~0.22 s on the 5.5 s fixture (encode 57 ms + 31 decoder steps x 5.2 ms, ANE). wer 5.77 is the Open ASR Leaderboard v1.18 9-set mean from the model card. Not yet published: excludeFromDownloads until the converted asset is uploaded.",
+      "download": {
+        "source": "huggingface",
+        "repo": "",
+        "revision": "main",
+        "assetName": "cohere-transcribe-2.0-nano-palette8.aimodel"
+      }
+    },
+    {
+      "id": "cohere-transcribe-2.0",
+      "displayName": "Cohere Transcribe 2",
+      "backend": "cohere2",
+      "architecture": "attention encoder-decoder (FastConformer + GQA Transformer decoder)",
+      "upstreamRepo": "CohereLabs/cohere-transcribe-2.0",
+      "streaming": false,
+      "languages": [
+        "en",
+        "fr",
+        "de",
+        "es",
+        "it",
+        "pt",
+        "nl",
+        "pl",
+        "el",
+        "ar",
+        "zh",
+        "ja",
+        "ko",
+        "vi"
+      ],
+      "params": "2B",
+      "convertedSizeMB": 2050,
+      "singlePassWindowSeconds": 35,
+      "accuracy": 9,
+      "speed": 7,
+      "shortDescription": "Most accurate open ASR at release; 14 languages with punctuation, locale or auto-detect (incl. code-switching).",
+      "wer": 4.97,
+      "license": "Apache-2.0",
+      "excludeFromDownloads": true,
+      "notes": "Converted via convert/cohere-transcribe-2 (--model 2.0) and validated on-device on M5 Pro: palette8 encoder + palette8 decoder, token-exact with upstream transformers on all 29 upstream test clips (14 languages + the en fixture). palette4 encoder + palette6 decoder (1073 MB) matched 19/29 (+0.14 pt WER) and was not shipped. convertedSizeMB is measured (du -sm). speed 7 is measured: warm pass ~0.41 s on the 5.5 s fixture (encode 152 ms + 31 decoder steps x 8.2 ms, ANE). wer 4.97 is the Open ASR Leaderboard v1.18 9-set mean from the model card. Not yet published: excludeFromDownloads until the converted asset is uploaded.",
+      "download": {
+        "source": "huggingface",
+        "repo": "",
+        "revision": "main",
+        "assetName": "cohere-transcribe-2.0-palette8.aimodel"
+      }
     }
   ]
 }

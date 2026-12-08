@@ -109,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--voixful", default=str(Path(__file__).resolve().parents[3] / ".build/release/voixful"))
     ap.add_argument("--compute", default=None, help="enc:dec compute units for the CLI (default: engine's)")
     ap.add_argument("--dither", action="store_true", help="reference with transformers' default dither 1e-5")
+    ap.add_argument("--auto", action="store_true",
+                    help="decode with language auto-detection (<|unklang|>; CLI --language auto) "
+                         "instead of the clip's language")
     ap.add_argument("--only", default=None, help="comma-separated language codes")
     ap.add_argument("--cache", default=None, help="reference cache json (default: next to --json or none)")
     ap.add_argument("--json", default=None, help="write per-clip results here")
@@ -120,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         clips = [c for c in clips if c["lang"] in keep]
     cache_path = Path(args.cache) if args.cache else None
     cache = json.loads(cache_path.read_text()) if cache_path and cache_path.exists() else {}
-    ckey = f"{model_id(args.model)}|{args.mode}|dither={args.dither}"
+    ckey = f"{model_id(args.model)}|{args.mode}|dither={args.dither}" + ("|auto" if args.auto else "")
     refs = cache.setdefault(ckey, {})
 
     model = processor = pipe = None
@@ -138,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     for c in clips:
         wav = load_wav(c["path"])
         if c["id"] not in refs:
-            text, ids = hf_transcribe(model, processor, wav, c["lang"], args.mode)
+            text, ids = hf_transcribe(model, processor, wav, None if args.auto else c["lang"], args.mode)
             refs[c["id"]] = {"text": text, "ids": ids}
         ref = refs[c["id"]]
         row = {"id": c["id"], "lang": c["lang"], "dur": round(len(wav) / 16000, 2), "ref": ref["text"],
@@ -147,11 +150,12 @@ def main(argv: list[str] | None = None) -> int:
         if up is not None:
             row["ref_matches_samples_json"] = up == ref["text"]
         if pipe is not None:
-            ids = pipe.transcribe_ids(wav, prompt_ids(processor, c["lang"], args.mode))
+            ids = pipe.transcribe_ids(wav, prompt_ids(processor, None if args.auto else c["lang"], args.mode))
             row["torch_exact"] = ids == ref["ids"]
         if args.asset:
             t0 = time.time()
-            text, ids, timing = run_cli(args.voixful, args.asset, c["path"], c["lang"], args.compute)
+            text, ids, timing = run_cli(args.voixful, args.asset, c["path"], "auto" if args.auto else c["lang"],
+                                        args.compute)
             row.update({"hyp": text, "tok_exact": ids == ref["ids"], "first_diff": first_diff(ids, ref["ids"]),
                         "n_tok": len(ids), "n_ref_tok": len(ref["ids"]),
                         "wer_vs_ref": error_rate(ref["text"], text, c["lang"]),

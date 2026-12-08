@@ -15,8 +15,14 @@
 // Nemotron (batch `transcribe`): two overlapping calls — one cancelled, one
 // not — must each match the solo transcript.
 //
-// Gated on VOIXFUL_PARAKEET_MODEL / VOIXFUL_NEMOTRON_MODEL (paths to the
-// .aimodel); skipped otherwise. VOIXFUL_OVERLAP_CLIPS may name a directory of
+// Cohere Transcribe 2: overlapping calls with DIFFERENT locales on one engine
+// (resident transcribers of different languages share it) — a cancelled
+// refresh, an uncancelled concurrent pass and a final must each match the solo
+// transcript for their own locale, and a live finalize() that abandons a
+// refresh must match solo too.
+//
+// Gated on VOIXFUL_PARAKEET_MODEL / VOIXFUL_NEMOTRON_MODEL /
+// VOIXFUL_COHERE2_MODEL (paths to the .aimodel); skipped otherwise. VOIXFUL_OVERLAP_CLIPS may name a directory of
 // 16 kHz WAVs to use instead of fixtures/sample.wav; VOIXFUL_OVERLAP_RUNS sets
 // runs per clip.
 
@@ -25,6 +31,7 @@ import XCTest
 import VoixfulEngine
 import VoixfulFullContext
 import VoixfulParakeetTDT
+import VoixfulCohereTranscribe2
 @testable import VoixfulSpeech
 
 final class OverlapIntegrationTests: XCTestCase {
@@ -161,5 +168,58 @@ final class OverlapIntegrationTests: XCTestCase {
         }
         print("[overlap] nemotron \(total - bad)/\(total) overlapped passes match solo")
         XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped Nemotron passes differ from solo")
+    }
+
+    func testCohere2OverlappingLocalesMatchSoloTranscripts() async throws {
+        let url = try asset("VOIXFUL_COHERE2_MODEL")
+        let engine = try await Cohere2Engine(modelURL: url, piecesURL: url)
+        _ = try await engine.transcribe(audio: [Float](repeating: 0, count: 8_000))  // warm
+        let locales = [Locale(identifier: "en-US"), Locale(identifier: "auto"), Locale(identifier: "de-DE")]
+
+        var total = 0, bad = 0
+        for (name, audio) in try clips() {
+            var solo: [String: String] = [:]
+            for loc in locales {
+                solo[loc.identifier] = try await engine.transcribe(audio: audio, locale: loc).text
+            }
+            for run in 0..<runs {
+                let a = locales[run % locales.count], b = locales[(run + 1) % locales.count]
+                let refresh = Task { try await engine.transcribe(audio: audio, locale: b) }
+                let concurrent = Task { try await engine.transcribe(audio: audio, locale: b) }
+                await Task.yield()
+                let final = Task { try await engine.transcribe(audio: audio, locale: a) }
+                refresh.cancel()
+                _ = try? await refresh.value
+                for (label, loc, t) in [("concurrent", b, concurrent), ("final", a, final)] {
+                    let text = try await t.value.text
+                    total += 1
+                    if text != solo[loc.identifier] {
+                        bad += 1
+                        print("[overlap] cohere2 \(name) \(label) [\(loc.identifier)] MISMATCH\n"
+                              + "  solo:  \(solo[loc.identifier] ?? "")\n  got:   \(text)")
+                    }
+                }
+                // Live path: one buffer, finalize() immediately (abandons the refresh).
+                let live = LiveFullContextTranscriber<Cohere2Engine>(
+                    engine: engine, piecesURL: url, locale: a, refreshStrideMS: 300)
+                try await live.prepare()
+                let collector = Task { () throws -> String in
+                    var out = ""
+                    for try await r in live.results where r.isFinal { out = String(r.text.characters) }
+                    return out
+                }
+                try await live.consume(input(audio))
+                try await live.finalize()
+                let liveFinal = try await collector.value
+                total += 1
+                if liveFinal != solo[a.identifier] {
+                    bad += 1
+                    print("[overlap] cohere2 \(name) live final [\(a.identifier)] MISMATCH\n"
+                          + "  solo:  \(solo[a.identifier] ?? "")\n  got:   \(liveFinal)")
+                }
+            }
+        }
+        print("[overlap] cohere2 \(total - bad)/\(total) overlapped passes match solo")
+        XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped Cohere 2 passes differ from solo")
     }
 }
