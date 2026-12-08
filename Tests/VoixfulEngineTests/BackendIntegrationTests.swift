@@ -200,6 +200,10 @@ final class BackendIntegrationTests: XCTestCase {
             // too short for two mel frames -> empty, not a hallucination
             let tiny = try await engine.transcribe(audio: [Float](repeating: 0, count: 200)).text
             XCTAssertEqual(tiny, "", "\(file): sub-frame clip")
+            // digital silence (muted / permission-denied mic) -> empty, as upstream
+            let silent = try await engine.transcribe(
+                audio: [Float](repeating: 0, count: 80_000), locale: Locale(identifier: "en-US")).text
+            XCTAssertEqual(silent, "", "\(file): digital silence")
             ran += 1
         }
         if ran == 0 { throw XCTSkip("no Cohere Transcribe 2 asset present") }

@@ -63,13 +63,24 @@ struct Cohere2Mel {
     /// `(len + n_fft//2*2 - n_fft) // hop`.
     func validFrames(samples: Int) -> Int { samples / hop }
 
-    /// Normalized log-mel for the first `min(valid, maxFrames)` frames, row-major
-    /// [nMels, frames]. Statistics use ALL valid frames (as the processor does).
-    /// Returns nil when there are fewer than 2 valid frames (std undefined).
+    /// Peak |sample| below which a clip is digital silence (below half a 16-bit LSB).
+    static let digitalSilencePeak: Float = 1e-6
+
+    /// Normalized log-mel for the valid frames, row-major [nMels, frames].
+    /// Returns nil when there are fewer than 2 valid frames (std undefined) or
+    /// the clip is digital silence. On exact zeros every mel bin is constant:
+    /// the processor's float32 statistics then leave a rounding residue (a
+    /// constant -0.276 feature) where this port yields exact 0, and the model
+    /// hallucinates a sentence on all-zero features (Nano, measured) while
+    /// upstream returns nothing — so digital silence (e.g. a muted or
+    /// permission-denied mic) is treated as no speech, matching upstream.
     func features(_ audio: [Float]) -> (mel: [Float], frames: Int)? {
         let n = audio.count
         let valid = validFrames(samples: n)
         guard valid >= 2 else { return nil }
+        var peak: Float = 0
+        vDSP_maxmgv(audio, 1, &peak, vDSP_Length(n))
+        guard peak >= Self.digitalSilencePeak else { return nil }
 
         // 1. pre-emphasis
         var pe = [Float](repeating: 0, count: n)

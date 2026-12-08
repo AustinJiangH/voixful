@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Verify the voixful CLI end-to-end across the model architectures whose assets
 # are present (Nemotron streaming RNN-T, Parakeet full-context TDT, Cohere AED,
-# Granite NAR, Canary-Qwen and Qwen3-ASR SALM, Whisper).
+# Granite NAR, Canary-Qwen and Qwen3-ASR SALM, Whisper, Cohere Transcribe 2).
 #
 # Usage:
 #   scripts/verify-backends.sh [MODELS_DIR]
@@ -20,6 +20,8 @@
 #   qwen3-asr-0.6b-palette4.aimodel
 #   qwen3-asr-1.7b-palette4.aimodel
 #   granite-speech-5.0-2b-palette4.aimodel
+#   cohere-transcribe-2.0-nano-palette8.aimodel / cohere-transcribe-2.0-palette8.aimodel
+#     (Cohere Transcribe 2 ships palette8 — chosen by measurement)
 #
 # Builds release if needed, runs each present backend on fixtures/sample.wav, and
 # checks the transcript. Exits non-zero on any failure.
@@ -39,6 +41,8 @@ WHISPER="whisper-base-palette4.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
 GRANITE5="granite-speech-5.0-2b-palette4.aimodel"
+COHERE2_NANO="cohere-transcribe-2.0-nano-palette8.aimodel"
+COHERE2="cohere-transcribe-2.0-palette8.aimodel"
 WAV="fixtures/sample.wav"
 BIN=".build/release/voixful"
 
@@ -76,6 +80,10 @@ run "whisper"            "$WHISPER"  "quick brown fox"
 run "qwen3-asr 0.6b"     "$QWEN3_06" "test of the speech recognition"
 run "qwen3-asr 1.7b"     "$QWEN3_17" "test of the speech recognition"
 run "granite-speech-5"   "$GRANITE5" "quick brown fox"
+run "cohere2 nano en-US"  "$COHERE2_NANO" "test of the speech recognition"
+run "cohere2 nano auto"   "$COHERE2_NANO" "quick brown fox" --language auto
+run "cohere2 2.0 en-US"   "$COHERE2" "test of the speech recognition"
+run "cohere2 2.0 auto"    "$COHERE2" "quick brown fox" --language auto
 
 echo ""
 echo "TOTAL: $pass passed, $fail failed, $skip skipped"

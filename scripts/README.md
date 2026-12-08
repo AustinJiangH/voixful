@@ -46,7 +46,8 @@ each self-contained (`pieces.txt` bundled inside the `.aimodel` dir):
 `parakeet-tdt-0.6b-v3-palette4.aimodel`,
 `cohere-transcribe-03-2026-palette4.aimodel`,
 `granite-speech-4.1-2b-nar-palette4.aimodel`,
-`canary-qwen-2.5b-palette4.aimodel`. Any backend whose asset is missing is
+`canary-qwen-2.5b-palette4.aimodel` (Cohere Transcribe 2: `cohere-transcribe-2.0-nano-palette8.aimodel` /
+`cohere-transcribe-2.0-palette8.aimodel`). Any backend whose asset is missing is
 **skipped** (not failed); the script exits non-zero only on a real failure.
 
 ## `run-all.sh`
