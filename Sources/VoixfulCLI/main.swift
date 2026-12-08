@@ -4,16 +4,12 @@
 // `NemotronStreamingTranscriber` exactly the way a third-party app would.
 //
 //   voixful transcribe input.wav --model path/to.aimodel --output out.txt
-//   voixful speak "Hello there." --model path/to/zonos3-mini.aimodel --output hello.wav
-//   voixful voices --model path/to/zonos3-mini.aimodel
 //   voixful languages
 
 import ArgumentParser
 import AVFoundation
 import Foundation
 import VoixfulSpeech
-import VoixfulSynthesis
-import VoixfulZonos3
 import VoixfulTUI
 import VoixfulKit
 import VoixfulNemotronStreaming
@@ -25,7 +21,7 @@ struct Voixful: AsyncParsableCommand {
         commandName: "voixful",
         abstract: "Voixful on-device speech — a SpeechAnalyzer-shaped API over local models.",
         version: voixfulVersion,
-        subcommands: [Transcribe.self, Mic.self, Speak.self, Voices.self, Languages.self]
+        subcommands: [Transcribe.self, Mic.self, Languages.self]
     )
 }
 
@@ -46,7 +42,7 @@ struct Transcribe: AsyncParsableCommand {
     @Option(help: "Path to the .aimodel directory.")
     var model: String
 
-    @Option(help: "Force the model architecture (nemotron/parakeet/cohere/granite/canary/whisper/qwen3/turboctc/granite5). Default: auto-detect from the model.")
+    @Option(help: "Force the model architecture (nemotron/parakeet/cohere/granite/canary/whisper/qwen3/turboctc/granite5/cohere2). Default: auto-detect from the model.")
     var backend: ModelBackend?
 
     @Option(help: "SentencePiece vocab for parakeet/cohere/granite/canary. Default: sibling 'pieces.txt' of the model.")
@@ -55,7 +51,12 @@ struct Transcribe: AsyncParsableCommand {
     @Option(help: "Write the transcript here (default: stdout).")
     var output: String?
 
-    @Option(name: .shortAndLong, help: "BCP-47 locale, e.g. en-US.")
+    @Option(name: .shortAndLong, help: ArgumentHelp(
+        "BCP-47 locale, e.g. en-US, de-DE, ja-JP; or `auto` to detect the language.",
+        discussion: "Multilingual backends prompted with a language (nemotron 3.5, cohere2) "
+            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it (cohere2: "
+            + "per ~30 s pass — a language switch inside one pass can lose a sentence). A locale "
+            + "cohere2 does not support falls back to auto. Other backends ignore it."))
     var language: String = "en-US"
 
     @Option(help: "Nemotron streaming chunk size in ms (80, 160, 320, 560, 1120).")
@@ -76,7 +77,6 @@ struct Transcribe: AsyncParsableCommand {
         // Read the model's functions once: drives both backend auto-detection
         // (unless --backend forces it) and the Nemotron batch-vs-streaming mode.
         let fns = try ModelBackend.assetFunctions(modelURL: modelURL)
-        if backend == nil { try ModelBackend.requireTranscription(fns, modelURL: modelURL) }
         let resolved = backend ?? ModelBackend.classify(fns)
 
         // One data-driven registry row per backend (VoixfulKit) replaces the old
@@ -192,7 +192,12 @@ struct Mic: AsyncParsableCommand {
     @Option(help: "Path to the .aimodel directory.")
     var model: String
 
-    @Option(name: .shortAndLong, help: "BCP-47 locale, e.g. en-US.")
+    @Option(name: .shortAndLong, help: ArgumentHelp(
+        "BCP-47 locale, e.g. en-US, de-DE, ja-JP; or `auto` to detect the language.",
+        discussion: "Multilingual backends prompted with a language (nemotron 3.5, cohere2) "
+            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it (cohere2: "
+            + "per ~30 s pass — a language switch inside one pass can lose a sentence). A locale "
+            + "cohere2 does not support falls back to auto. Other backends ignore it."))
     var language: String = "en-US"
 
     @Option(help: "Streaming chunk size in ms (80, 160, 320, 560, 1120).")
@@ -240,220 +245,4 @@ struct Languages: AsyncParsableCommand {
             .joined(separator: "\n")
         print(tags)
     }
-}
-
-// MARK: - speak (text-to-speech)
-
-struct Speak: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Synthesize speech from text (plays it, or writes a WAV with --output).",
-        discussion: """
-        The text is spoken one sentence per generation, with a 0.2 s pause between sentences; a very short \
-        sentence ("Yes.") is merged into a neighbouring one. Text is read as written (no number or abbreviation \
-        normalization).
-
-        Limitation: a very short text on its own (one or two words, e.g. "Yes." or "No.") is often garbled or \
-        replaced by other words — the model was trained on whole sentences, and upstream's fix for short texts \
-        needs alignment heads this port does not have. Such takes are cut after about 2 s; put a short reply \
-        inside a sentence when you can.
-
-        A sentence the model renders silent is retried with other seeds (twice); if every take is silent, or the \
-        text has no letters or digits (e.g. "…"), the audio for the text before it is kept (written / played), \
-        the error names the text, and the exit status is non-zero. No WAV is written when there is no audio. \
-        A truncated take (the frame budget ran out) is reported the same way.
-        """
-    )
-
-    @Argument(help: "The text to speak.")
-    var text: String
-
-    @Option(help: "Path to the TTS .aimodel directory.")
-    var model: String
-
-    @Option(help: "Stock voice name (see `voixful voices`). Default: the first voice for --language, else the model's default voice.")
-    var voice: String?
-
-    @Option(name: .shortAndLong, help: "BCP-47 language of the text (must be one the model speaks; picks the default voice; the model reads the text as written).")
-    var language: String?
-
-    @Option(help: "Speaking rate relative to typical speech (1.0 = typical, 0.8 = slower, 1.25 = faster); default: the model's choice.")
-    var rate: Double?
-
-    @Option(help: "ZONOS3 speaking-rate bucket 0 (slowest) … 29 (fastest); overrides --rate.")
-    var rateBucket: Int?
-
-    @Option(help: "Sampler seed (same seed + text + voice + asset = same audio).")
-    var seed: UInt64?
-
-    @Option(help: "Sampling temperature (default 0.75; 0 = greedy).")
-    var temperature: Double?
-
-    @Option(help: "Write a 16-bit 44.1 kHz WAV here instead of playing.")
-    var output: String?
-
-    @Flag(help: "Print timing (time to first audio, real-time factor, peak memory) to stderr.")
-    var stats: Bool = false
-
-    @Flag(help: "Run every graph once before synthesizing (first-run compile off the request; timing aid).")
-    var prewarm: Bool = false
-
-    @Option(name: .customLong("repeat"), help: "Synthesize the text N times in one process (timing aid); only the last take is played / written. A failing take stops the run (its audio, if any, is written) with a non-zero exit.")
-    var repeats: Int = 1
-
-    func run() async throws {
-        guard repeats >= 1 else { throw ValidationError("--repeat must be >= 1") }
-        let url = URL(fileURLWithPath: model)
-        let (backend, entry) = try SynthesisRegistry.entry(model: url)
-        let tts = try await entry.make(url)
-        var chosen: SynthesisVoice? = nil
-        if let voice {
-            guard let v = tts.voice(named: voice) else {
-                throw ValidationError("unknown voice '\(voice)'; available: \(tts.voices.map(\.name).joined(separator: ", "))")
-            }
-            chosen = v
-        }
-        let options = SynthesisOptions(voice: chosen, locale: language.map { Locale(identifier: $0) }, seed: seed,
-                                       temperature: temperature, rate: rate)
-        try options.validate()
-        let selection = try tts.selectVoice(for: options)
-        switch selection.reason {
-        case .localeMatch:
-            note("voice: \(selection.voice.name) (the first \(selection.voice.language) voice)")
-        case .defaultForUnmatchedLocale:
-            note("voice: \(selection.voice.name) (the default voice: no stock voice speaks \(language ?? "-") natively)")
-        case .modelDefault:
-            note("voice: \(selection.voice.name) (the default voice)")
-        default:
-            break
-        }
-        var zonos = Zonos3Options()
-        if let rateBucket {
-            guard backend == .zonos3 else { throw ValidationError("--rate-bucket only applies to ZONOS3 models") }
-            zonos.rateBucket = rateBucket
-        }
-        let synthesize: () -> AsyncThrowingStream<AudioChunk, Error> = {
-            if let z = tts as? Zonos3Synthesizer { return z.synthesize(text, options: options, zonos: zonos) }
-            return tts.synthesize(text, options: options)
-        }
-        if prewarm {
-            let tp = CFAbsoluteTimeGetCurrent()
-            try await tts.prewarm()
-            if stats { note(String(format: "prewarm=%.2fs", CFAbsoluteTimeGetCurrent() - tp)) }
-        }
-        let player = output == nil ? try StreamingPlayer(sampleRate: tts.sampleRate) : nil
-        var samples: [Float] = []
-        var failure: Error? = nil
-        for take in 1...repeats {
-            let last = take == repeats
-            samples = []
-            var count = 0
-            let t0 = CFAbsoluteTimeGetCurrent()
-            var first: Double? = nil
-            do {
-                for try await chunk in synthesize() {
-                    if first == nil { first = CFAbsoluteTimeGetCurrent() - t0 }
-                    count += chunk.samples.count
-                    samples += chunk.samples
-                    if last { player?.schedule(chunk.samples) }
-                }
-            } catch let e as SynthesisError where e.code == .incomplete || e.code == .noSpeech {
-                failure = e          // the audio so far is kept; reported after it is written / played
-            }
-            let total = CFAbsoluteTimeGetCurrent() - t0
-            let seconds = Double(count) / tts.sampleRate
-            if stats {
-                // phys_footprint (what Activity Monitor calls Memory): RSS also counts the clean, file-backed
-                // pages of the mmapped weights and compiled-graph cache, which overstates real use many-fold.
-                let (now, peak) = memoryFootprint()
-                note(String(format: "take=%d voice=%@ audio=%.2fs total=%.2fs first_audio=%.3fs rtf=%.3f footprint=%.0fMB peak_footprint=%.0fMB",
-                            take, selection.voice.name as NSString, seconds, total, first ?? -1,
-                            seconds > 0 ? total / seconds : 0, now, peak))
-            }
-            if failure != nil { break }   // a failing take ends the run; `samples` holds that take's audio
-        }
-        if let output {
-            // Never an empty file: a run that produced no audio (an error before any) writes nothing.
-            if !samples.isEmpty {
-                try WAVEncoder.data(samples: samples, sampleRate: Int(tts.sampleRate)).write(to: URL(fileURLWithPath: output))
-            } else if failure == nil {
-                failure = SynthesisError(.noSpeech, "no audio was produced")
-            }
-        } else {
-            await player?.drain()
-        }
-        if let failure {
-            note("error: \(failure.localizedDescription)" + (output != nil && samples.isEmpty ? " (no WAV written)" : ""))
-            throw ExitCode.failure
-        }
-    }
-
-    private func note(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
-}
-
-/// Plays float chunks on the default output as they arrive.
-final class StreamingPlayer: @unchecked Sendable {
-    private let engine = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
-    private let format: AVAudioFormat
-    private var scheduled = 0
-    private var done = 0
-    private let lock = NSLock()
-
-    init(sampleRate: Double) throws {
-        guard let f = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else {
-            throw ValidationError("audio format")
-        }
-        format = f
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: f)
-        try engine.start()
-        node.play()
-    }
-
-    func schedule(_ samples: [Float]) {
-        guard !samples.isEmpty,
-              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
-        buf.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
-        lock.withLock { scheduled += 1 }
-        node.scheduleBuffer(buf) { [weak self] in self?.lock.withLock { self?.done += 1 } }
-    }
-
-    func drain() async {
-        while lock.withLock({ done < scheduled }) { try? await Task.sleep(nanoseconds: 50_000_000) }
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        engine.stop()
-    }
-}
-
-// MARK: - voices
-
-struct Voices: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "List a TTS model's stock voices.")
-
-    @Option(help: "Path to the TTS .aimodel directory.")
-    var model: String
-
-    func run() async throws {
-        let url = URL(fileURLWithPath: model)
-        // The backend's registry row reads the voice index without specializing the graphs.
-        let (_, entry) = try SynthesisRegistry.entry(model: url)
-        for v in try entry.voices(url) {
-            let style = v.style.isEmpty ? "" : " (\(v.style))"
-            print("\(v.name.padding(toLength: 10, withPad: " ", startingAt: 0)) \(v.language.padding(toLength: 3, withPad: " ", startingAt: 0)) \(v.gender)\(style)")
-        }
-    }
-}
-
-/// (current, peak) physical footprint of this process in MB.
-func memoryFootprint() -> (Double, Double) {
-    var info = task_vm_info_data_t()
-    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
-    let kr = withUnsafeMutablePointer(to: &info) {
-        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-        }
-    }
-    guard kr == KERN_SUCCESS else { return (-1, -1) }
-    return (Double(info.phys_footprint) / 1_048_576, Double(info.ledger_phys_footprint_peak) / 1_048_576)
 }

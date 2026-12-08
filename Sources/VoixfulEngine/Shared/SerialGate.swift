@@ -87,7 +87,7 @@ public actor SerialGate {
     }
 
     /// `withLock` for operations that must run even in a cancelled task (a
-    /// streaming reset, a synthesis that handles cancellation itself): waits
+    /// streaming reset): waits
     /// its FIFO turn regardless of cancellation and always runs `body`.
     public func withLockIgnoringCancellation<T>(
         isolation: isolated (any Actor)? = #isolation,

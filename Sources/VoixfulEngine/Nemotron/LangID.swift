@@ -19,6 +19,7 @@
 
 import CoreAI
 import Foundation
+import VoixfulSpeech
 
 /// Stateless namespace for building the 128-dim language one-hot vector the
 /// multilingual encoder's prompt kernel consumes.
@@ -69,8 +70,9 @@ public struct LangID: Sendable {
 extension Language {
     /// BCP-47 tags that request automatic language detection on the
     /// multilingual Nemotron 3.5 asset (`auto` is NeMo's own key; `und` /
-    /// `mul` are the standard "undetermined" / "multiple" codes).
-    public static let autoDetectTags: Set<String> = ["auto", "und", "mul"]
+    /// `mul` are the standard "undetermined" / "multiple" codes). The one
+    /// source of truth is `Locale.autoDetectIdentifiers` (VoixfulSpeech).
+    public static var autoDetectTags: Set<String> { Locale.autoDetectIdentifiers }
 
     /// Parse a locale tag into the language to condition on plus whether auto
     /// detection was requested. Auto falls back to `.enUS` for assets without a

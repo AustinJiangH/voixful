@@ -15,8 +15,14 @@
 // Nemotron (batch `transcribe`): two overlapping calls — one cancelled, one
 // not — must each match the solo transcript.
 //
-// Gated on VOIXFUL_PARAKEET_MODEL / VOIXFUL_NEMOTRON_MODEL (paths to the
-// .aimodel); skipped otherwise. VOIXFUL_OVERLAP_CLIPS may name a directory of
+// Cohere Transcribe 2: overlapping calls with DIFFERENT locales on one engine
+// (resident transcribers of different languages share it) — a cancelled
+// refresh, an uncancelled concurrent pass and a final must each match the solo
+// transcript for their own locale, and a live finalize() that abandons a
+// refresh must match solo too.
+//
+// Gated on VOIXFUL_PARAKEET_MODEL / VOIXFUL_NEMOTRON_MODEL /
+// VOIXFUL_COHERE2_MODEL (paths to the .aimodel); skipped otherwise. VOIXFUL_OVERLAP_CLIPS may name a directory of
 // 16 kHz WAVs to use instead of fixtures/sample.wav; VOIXFUL_OVERLAP_RUNS sets
 // runs per clip.
 
@@ -25,6 +31,7 @@ import XCTest
 import VoixfulEngine
 import VoixfulFullContext
 import VoixfulParakeetTDT
+import VoixfulCohereTranscribe2
 @testable import VoixfulSpeech
 
 final class OverlapIntegrationTests: XCTestCase {
@@ -161,5 +168,166 @@ final class OverlapIntegrationTests: XCTestCase {
         }
         print("[overlap] nemotron \(total - bad)/\(total) overlapped passes match solo")
         XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped Nemotron passes differ from solo")
+    }
+
+    func testCohere2OverlappingLocalesMatchSoloTranscripts() async throws {
+        let url = try asset("VOIXFUL_COHERE2_MODEL")
+        let engine = try await Cohere2Engine(modelURL: url, piecesURL: url)
+        // warm (silence returns before the encoder; the warm-up noise does not)
+        _ = try await engine.transcribe(audio: Cohere2Engine.warmUpAudio)
+        let locales = [Locale(identifier: "en-US"), Locale(identifier: "auto"), Locale(identifier: "de-DE")]
+
+        var total = 0, bad = 0
+        for (name, audio) in try clips() {
+            var solo: [String: String] = [:]
+            for loc in locales {
+                solo[loc.identifier] = try await engine.transcribe(audio: audio, locale: loc).text
+            }
+            for run in 0..<runs {
+                let a = locales[run % locales.count], b = locales[(run + 1) % locales.count]
+                let refresh = Task { try await engine.transcribe(audio: audio, locale: b) }
+                let concurrent = Task { try await engine.transcribe(audio: audio, locale: b) }
+                await Task.yield()
+                let final = Task { try await engine.transcribe(audio: audio, locale: a) }
+                refresh.cancel()
+                _ = try? await refresh.value
+                for (label, loc, t) in [("concurrent", b, concurrent), ("final", a, final)] {
+                    let text = try await t.value.text
+                    total += 1
+                    if text != solo[loc.identifier] {
+                        bad += 1
+                        print("[overlap] cohere2 \(name) \(label) [\(loc.identifier)] MISMATCH\n"
+                              + "  solo:  \(solo[loc.identifier] ?? "")\n  got:   \(text)")
+                    }
+                }
+                // Live path: one buffer, finalize() immediately (abandons the refresh).
+                let live = LiveFullContextTranscriber<Cohere2Engine>(
+                    engine: engine, piecesURL: url, locale: a, refreshStrideMS: 300)
+                try await live.prepare()
+                let collector = Task { () throws -> String in
+                    var out = ""
+                    for try await r in live.results where r.isFinal { out = String(r.text.characters) }
+                    return out
+                }
+                try await live.consume(input(audio))
+                try await live.finalize()
+                let liveFinal = try await collector.value
+                total += 1
+                if liveFinal != solo[a.identifier] {
+                    bad += 1
+                    print("[overlap] cohere2 \(name) live final [\(a.identifier)] MISMATCH\n"
+                          + "  solo:  \(solo[a.identifier] ?? "")\n  got:   \(liveFinal)")
+                }
+            }
+        }
+        print("[overlap] cohere2 \(total - bad)/\(total) overlapped passes match solo")
+        XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped Cohere 2 passes differ from solo")
+    }
+}
+
+// Live path with language auto-detection on a mixed-language clip: paced
+// buffers (5x real time) through LiveFullContextTranscriber, printing every
+// partial — what a live user sees while the utterance grows, including the
+// short early refreshes and the head commits (each committed head and the tail
+// detect their language independently). Gated on VOIXFUL_COHERE2_MODEL and
+// VOIXFUL_COHERE2_LIVE_CLIP (a 16 kHz WAV). Always asserts that partials were
+// emitted, the final is non-empty, and the final keeps at least
+// VOIXFUL_COHERE2_LIVE_MIN_RECALL (default 0.5) of the batch auto-detect
+// transcript's tokens (words; Han/kana characters count one each) — live may
+// lose a sentence at a language switch the batch pass kept, but not most of
+// the clip. VOIXFUL_COHERE2_LIVE_EXPECT may additionally list `|`-separated
+// substrings the final transcript must contain.
+final class Cohere2LiveAutoTests: XCTestCase {
+    func testLiveAutoDetectOnMixedClip() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let model = env["VOIXFUL_COHERE2_MODEL"], let clip = env["VOIXFUL_COHERE2_LIVE_CLIP"] else {
+            throw XCTSkip("set VOIXFUL_COHERE2_MODEL and VOIXFUL_COHERE2_LIVE_CLIP")
+        }
+        let url = URL(fileURLWithPath: model)
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: clip))
+        let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buf)
+        let audio = try AudioInputConverter().convert(buf)
+
+        // Batch auto-detect reference on the same engine.
+        let engine = try await Cohere2Engine(modelURL: url, piecesURL: url)
+        let batch = try await LongForm.transcribe(audio: audio, with: engine, locale: .autoDetect)
+        Self.log("[live-auto] batch: \(batch)")
+
+        let live = LiveFullContextTranscriber<Cohere2Engine>(
+            engine: engine, piecesURL: url, locale: .autoDetect, refreshStrideMS: 700)
+        try await live.prepare()
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let collector = Task { () throws -> (final: String, partials: Int) in
+            var final = "", partials = 0
+            for try await r in live.results {
+                let text = String(r.text.characters)
+                if r.isFinal { final = text } else if !text.isEmpty { partials += 1 }
+                Self.log(String(format: "[live-auto] t=%5.1fs %@ %@", CFAbsoluteTimeGetCurrent() - t0,
+                             r.isFinal ? "FINAL" : "part ", text))
+            }
+            return (final, partials)
+        }
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let step = 8_000   // 0.5 s buffers, fed every 0.1 s
+        var i = 0
+        while i < audio.count {
+            let n = min(step, audio.count - i)
+            let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n))!
+            b.frameLength = AVAudioFrameCount(n)
+            audio.withUnsafeBufferPointer { src in
+                b.floatChannelData![0].update(from: src.baseAddress!.advanced(by: i), count: n)
+            }
+            try await live.consume(AnalyzerInput(buffer: b))
+            try await Task.sleep(nanoseconds: 100_000_000)
+            i += n
+        }
+        try await live.finalize()
+        let (final, partials) = try await collector.value
+
+        XCTAssertGreaterThan(partials, 0, "no volatile partials while the clip streamed")
+        XCTAssertFalse(batch.isEmpty, "batch auto-detect transcript is empty")
+        XCTAssertFalse(final.isEmpty, "live final transcript is empty")
+        let minRecall = Double(env["VOIXFUL_COHERE2_LIVE_MIN_RECALL"] ?? "") ?? 0.5
+        let recall = Self.tokenRecall(reference: batch, hypothesis: final)
+        Self.log(String(format: "[live-auto] live final keeps %.0f%% of the batch tokens", recall * 100))
+        XCTAssertGreaterThanOrEqual(recall, minRecall, "live final lost most of the batch transcript:\n"
+                                    + "  batch: \(batch)\n  live:  \(final)")
+        for expect in (env["VOIXFUL_COHERE2_LIVE_EXPECT"] ?? "").split(separator: "|") where !expect.isEmpty {
+            XCTAssertTrue(final.contains(expect), "final transcript lacks '\(expect)': \(final)")
+        }
+    }
+
+    /// stderr, unbuffered: stdout `print` from a long test can be lost when
+    /// the output is piped.
+    static func log(_ line: String) {
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+    }
+
+    /// Lowercased words with punctuation stripped; Han / kana characters are
+    /// one token each (no spaces in zh / ja).
+    static func tokens(_ text: String) -> [String] {
+        var out: [String] = [], word = ""
+        func flush() { if !word.isEmpty { out.append(word); word = "" } }
+        for ch in text.lowercased() {
+            let v = ch.unicodeScalars.first!.value
+            let cjk = (0x3040...0x30FF).contains(v) || (0x3400...0x4DBF).contains(v) || (0x4E00...0x9FFF).contains(v)
+            if cjk { flush(); out.append(String(ch)) }
+            else if ch.isLetter || ch.isNumber { word.append(ch) }
+            else { flush() }
+        }
+        flush()
+        return out
+    }
+
+    /// Fraction of `reference`'s tokens (as a multiset) found in `hypothesis`.
+    static func tokenRecall(reference: String, hypothesis: String) -> Double {
+        let ref = tokens(reference)
+        guard !ref.isEmpty else { return 1 }
+        var have: [String: Int] = [:]
+        for t in tokens(hypothesis) { have[t, default: 0] += 1 }
+        var hit = 0
+        for t in ref where (have[t] ?? 0) > 0 { have[t]! -= 1; hit += 1 }
+        return Double(hit) / Double(ref.count)
     }
 }

@@ -12,9 +12,9 @@ fully on device, on the ANE/GPU.
 
 ## What's here
 
-Model checkpoints ship today across nine backends, spanning six
+Model checkpoints ship today across ten backends, spanning six
 architecture families (Parakeet v2 and v3 share the `VoixfulParakeetTDT` backend;
-Cohere and Whisper are both attention encoder-decoders; Canary-Qwen, Qwen3-ASR and
+Cohere, Cohere Transcribe 2 and Whisper are attention encoder-decoders; Canary-Qwen, Qwen3-ASR and
 Granite Speech 5.0 are all SALM). The backend is auto-detected from the `.aimodel`'s function
 signatures — same `transcribe` / `mic` commands for all of them.
 
@@ -31,6 +31,7 @@ signatures — same `transcribe` / `mic` commands for all of them.
 | **Whisper** `openai/whisper-base` (…tiny/small/large-v3) | 74 M–1.5 B | attention encoder-decoder (fixed 30 s window) | no (re-transcribe partials) | good (30 s single-pass) | **multilingual** (99 languages) | 7.5² |
 | **Granite Speech 5.0** `ibm-granite/granite-speech-5.0-2b` | 2 B | SALM: block-attention Conformer + Q-Former + Granite-4.0-1B LLM | no (re-transcribe partials) | ok (~1.5 s / 5.5 s clip) — prefer for files | **en, fr, de, es, pt, ja** — punctuated + capitalized, auto language ID | 5.06⁵ |
 | **Qwen3-ASR** `Qwen/Qwen3-ASR-0.6B` / `-1.7B` | 0.6 B / 1.7 B | SALM: audio encoder + Qwen3 decoder | no (re-transcribe partials) | sluggish (~1.6 s / ~2.3 s passes) — prefer for files | **multilingual** (52 languages) | 5.76³ |
+| **Cohere Transcribe 2** `CohereLabs/cohere-transcribe-2.0-nano` / `cohere-transcribe-2.0` | 0.45 B / 2 B | attention encoder-decoder (FastConformer + GQA decoder) | no (re-transcribe partials) | good (~0.22 s / ~0.41 s passes) | **14 languages**, punctuated; `--language <locale>` or `--language auto` (detects per ~30 s pass; a language switch inside one pass can lose a sentence⁶) | 5.77 / 4.97⁶ |
 
 ¹ Open ASR Leaderboard mean WER (lower is better), for the source checkpoints.
 ² Whisper WER is size-dependent (base ≈ 7–10%, large-v3 ≈ 4%); the row lists the `-base` default.
@@ -40,6 +41,8 @@ signatures — same `transcribe` / `mic` commands for all of them.
 ⁴ Nemotron 3.5 ASR isn't on the Open ASR Leaderboard; upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), so for English-only use prefer the English Nemotron. Converted locally with `--palette-scope ff` (palette4 on the feed-forward Linears only, ~1.1 GB, since whole-encoder palette4 breaks non-English output). Published on Hugging Face (`AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b`). Pick the language with `--language de-DE` etc., or `--language auto` (also `und`/`mul`). The `<xx-YY>` tags the model emits are stripped from the text, and in auto mode the detected tag is reported as `TranscriptionResult.detectedLanguage` (and as `language` in `transcribe --format json`). The model only emits the tag after sentence-final punctuation, so short clips may report none.
 
 ⁵ Granite Speech 5.0 is **converted and validated on-device** (`convert/granite-speech-5`, palette4 encoder + palette6 LLM, 2.1 GB): the fp32 export wrappers are token-exact with HF transformers, and the palettized asset reproduces the HF reference exactly on the English fixture and on a German clip; on the en+fr 25 s upstream sample, Spanish and Japanese clips it differs by one comma / one word ("probar" vs reference "aprobar") / a final "。" respectively (palettization, not placement — CPU and ANE agree). Published on Hugging Face (`AustinJiangH/voixful-granite-speech-5.0-2b`). Both encoder and LLM run on the ANE (encoder fp16 is transcript-identical to CPU on every test clip, unlike Qwen3-ASR); warm pass on the 5.5 s fixture ≈ encode 0.12 s + prefill 0.14 s + 63 ms/token.
+
+⁶ Cohere Transcribe 2 (released 2026-12-07, Apache-2.0) — **converted and validated on-device** (`convert/cohere-transcribe-2`, palette8 encoder + decoder; Nano 429 MB, 2.0 2050 MB; published on Hugging Face as `AustinJiangH/voixful-cohere-transcribe-2.0-nano` and `AustinJiangH/voixful-cohere-transcribe-2.0`). On the upstream test clips (2 FLEURS clips × 14 languages + the en fixture) the 2.0 asset is token-identical to upstream transformers on 29/29 and Nano on 25/29 (the rest differ by one word or punctuation mark; mean WER vs upstream 0.23%). Transcripts default to the model's `clean` mode (no fillers/repetitions; `VOIXFUL_COHERE2_MODE=verbatim` for upstream's verbatim). **Language:** the locale picks the decoder's language token; `--language auto` / `Locale.autoDetect` lets the model detect it, separately in every pass (each ~30 s long-form chunk, each live refresh). **Limit: a language switch inside one pass can lose a whole sentence** — upstream transformers does the same; auto works best when each language runs for a while (tens of seconds). On an 81 s en→de→ja→fr→zh recording (10/10/10/24/25 s), auto dropped the English and the Japanese sentence on both sizes in batch, because the first ~31 s pass holds three languages and the model kept only the German (upstream: identical); the French and Chinese, each alone in a pass, came out right. A locale outside the 14 languages (e.g. `ru-RU`) is not an error: it silently falls back to auto-detect (`Cohere2Engine.isSupported(_:)` tells you); `yue` (Cantonese) and `cmn` map to the single Chinese token, trained on Mandarin. The default stays **explicit** (the locale), by measurement: on ≥10 s single-language clips auto matches explicit (Nano 26/29, 2.0 28/29 token-identical to upstream auto), but on 1–3.5 s phrases auto mis-detects (mixed error rate Nano 0.50 / 2.0 0.22 vs 0.09 / 0.04 explicit — e.g. German or Korean phrases in the wrong language) and on 3–5 s intra-sentence code-switching explicit was also better (0.25 / 0.19 vs 0.41 / 0.35 auto). Auto shines on long recordings whose language changes about as often as the passes (a 75 s en→de→fr clip with one language per pass is fully correct in auto, also live). The model reports no detected language, so `detectedLanguage` stays nil. See `convert/cohere-transcribe-2/README.md` for the full measurements and limits.
 
 **Streaming vs. live mic.** Only Nemotron streams natively (its encoder is
 cache-aware, so words appear *while* you speak). Every other backend is
@@ -55,10 +58,10 @@ The Swift package layers them behind one model-agnostic façade:
   `VoixfulSpeechModule` / `Transcribing` protocols, `AnalyzerInput`,
   `TranscriptionResult`. Depends on no model.
 - **`VoixfulEngine`** — the engines themselves, organized per architecture under
-  `Nemotron/`, `Parakeet/`, `Cohere/`, `Granite/`, `Granite5/`, `TurboCTC/`, `Canary/`, `Whisper/`, `Qwen3ASR/`, and `Shared/`.
+  `Nemotron/`, `Parakeet/`, `Cohere/`, `Granite/`, `Granite5/`, `TurboCTC/`, `Canary/`, `Whisper/`, `Qwen3ASR/`, `Cohere2/`, and `Shared/`.
 - **`VoixfulNemotronStreaming`** / **`VoixfulParakeetTDT`** / **`VoixfulCohereTranscribe`**
   / **`VoixfulGraniteNAR`** / **`VoixfulGraniteTurboCTC`** / **`VoixfulCanaryQwen`** / **`VoixfulWhisper`**
-  / **`VoixfulQwen3ASR`** / **`VoixfulGraniteSpeech5`** — thin
+  / **`VoixfulQwen3ASR`** / **`VoixfulGraniteSpeech5`** / **`VoixfulCohereTranscribe2`** — thin
   per-architecture façade targets, each exposing a `Transcribing` conformer over its engine.
 - **`VoixfulFullContext`** — the live-mic wrapper for the non-streaming backends
   (`LiveFullContextTranscriber`): re-transcribes the growing utterance on a
@@ -93,7 +96,7 @@ swift build -c release
 ```
 
 `voixful transcribe` **auto-detects** the backend from the `.aimodel`; override
-with `--backend nemotron|parakeet|cohere|granite|canary|whisper|qwen3|turboctc|granite5` if needed.
+with `--backend nemotron|parakeet|cohere|granite|canary|whisper|qwen3|turboctc|granite5|cohere2` if needed.
 
 The model `.aimodel` is **not** committed (it's gitignored, ~hundreds of MB to
 GBs). Get it from Hugging Face (see [Distribution](#distribution)) or regenerate
@@ -157,55 +160,6 @@ is a near-mechanical rename — swap `NemotronStreamingTranscriber` for
 protocols, `AnalyzerInput`, `TranscriptionResult`, `ReportingOption`,
 `ResultAttributeOption`. `VoixfulCLI/main.swift` is a full worked example.
 
-## Text-to-speech (ZONOS3-Mini)
-
-Voixful also speaks: a separate, model-agnostic `VoixfulSynthesis` core
-(`Synthesizing`: `voices`, `supportedLocales`, `prewarm()`, streamed
-`synthesize(_:options:)`) with **ZONOS3-Mini** (Zyphra, 0.89 B, Apache-2.0) as the
-first backend (`VoixfulZonos3`). 27 stock voices, ~40 languages, 44.1 kHz audio
-streamed as it is generated.
-
-```sh
-voixful voices --model zonos3-mini-e6m8-fp16-r3.aimodel
-voixful speak "Hello from your Mac." --model zonos3-mini-e6m8-fp16-r3.aimodel --voice Wyatt --output hello.wav
-voixful speak "Guten Morgen! Wie geht es dir?" --model … --language de --seed 7 --rate 0.9   # plays on the default output
-```
-
-```swift
-let tts = try await loadSynthesizer(model: url)          // VoixfulKit; detects the TTS backend
-let options = SynthesisOptions(voice: tts.voice(named: "Imogen"), seed: 1, rate: 1.0)
-for try await chunk in tts.synthesize("Hello there. How are you?", options: options) {
-    player.schedule(chunk.samples)                        // mono Float PCM at tts.sampleRate
-}
-```
-
-`SynthesisOptions` is the same for every backend (voice, locale, seed, temperature,
-a relative `rate`; `Hashable`); ZONOS3-only knobs (sampling details, the raw
-speaking-rate bucket, a per-sentence row bound) are `Zonos3Options` on
-`Zonos3Synthesizer`. On ZONOS3, `rate: 1.0` is the median training speaking rate
-(the middle `speaking_rate` edge, ≈ 15.2 UTF-8 bytes/s), i.e. bucket 15 of 0…29. A locale the model does not speak
-throws `SynthesisError` (`.unsupportedLocale`); `selectVoice(for:)` says which voice
-a request uses. `SynthesisBackend`, `SynthesisError.Code` and friends are structs
-with static constants, so new cases are not source breaks; TTS backends are detected
-by `step_zonos3`, `ModelBackend` is unchanged and `ModelBackend.detect` throws
-`NotATranscriptionModelError` on a TTS asset. The catalog is
-`Resources/tts-models.json` (`SynthesisModelRegistry`), kept out of `models.json`.
-
-Text is spoken one sentence per generation (0.2 s between sentences); every
-generation is length-capped. A sentence the model renders silent is retried with
-other seeds; rejected takes are never played. If every take is silent — or the text
-has no letters or digits, e.g. `"…"` — the stream delivers the audio before it and
-then throws `SynthesisError.noSpeech`; `voixful speak` exits non-zero (no WAV when
-there is no audio at all). Assets converted before the silence classifier was
-bundled are refused at load (re-convert with `convert/zonos3-mini`). **Limitation:** a very short text on its own ("Yes.")
-is often garbled — it is capped to about 2 s, and merged into a neighbouring sentence
-when there is one. Measured on M5 Pro (1359 MB fp16 asset, 6-bit experts, fp32
-router): real-time factor ≈ 0.2–0.3, first speech ≈ 0.25 s warm, ≈1 GB footprint.
-Not in v1: voice cloning, emotion / steering controls, text normalization (numbers
-are read as the model guesses), speech editing. Audio quality has been checked
-by STT round trips and one informal listening pass over eight samples, not a formal evaluation. The asset is published at
-`AustinJiangH/voixful-zonos3-mini`. Details: `convert/zonos3-mini/README.md`.
-
 ## Building & testing
 
 ```sh
@@ -250,6 +204,8 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 | Granite Speech 5.0 2B | ~1.5 s | encode 124 / prefill 137 ms / 19 steps × 63 ms (encoder + LLM on ANE, mel in-graph) | punctuated multilingual SALM; decode is the per-step floor; `GRANITE5_TRACE=1` |
 | Canary-Qwen 2.5B | ~4 s | encode ~1-2 s / decode ~150 ms/token | best punctuation+casing; decode is state-transfer-bound (235 MB KV round-trip/step) — x4 unrolling + fp16 states are the known fixes; `CANARY_TRACE=1` |
 | Qwen3-ASR 0.6B | ~1.6 s | encode 360 (CPU) / prefill 90 / ~49 ms/token (ANE) | multilingual; encode must stay on CPU (ANE fp16 flips words); `QWEN3_TRACE=1` |
+| Cohere Transcribe 2 Nano | ~0.22 s | mel 1 / encode 57 / 31 steps × 5.2 ms (encoder + decoder on ANE; 25.7 s clip: encode 102 / 71 × 5.1 ms) | palette8; 0.94 GB peak RSS; `COHERE2_TRACE=1` |
+| Cohere Transcribe 2 (2B) | ~0.41 s | mel 1 / encode 152 / 31 steps × 8.2 ms (ANE; 25.7 s clip: encode 356 / 69 × 7.9 ms) | palette8; 4.3 GB peak RSS; best WER we ship (4.97) |
 | Qwen3-ASR 1.7B | ~2.3 s | encode 390–420 (CPU) / prefill 210 / 65–79 ms/token (ANE) | multilingual, 5.76 WER; encode on ANE/GPU empties the transcript — keep CPU; decode GPU ≈ ANE; `QWEN3_TRACE=1` |
 
 - **Multi-window encoders** (all three backends): the runtime picks the smallest
@@ -259,7 +215,7 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 - **Prewarm**: `prepare()` background-loads likely inference functions so weight
   materialization overlaps audio capture (`VOIXFUL_PREWARM=0` disables;
   `VOIXFUL_SETTLE_MS=<ms>` emulates capture idle for CLI benchmarking).
-- **Tracing**: `NEMOTRON_TRACE=1` / `PARAKEET_TRACE=1` / `COHERE_TRACE=1` print
+- **Tracing**: `NEMOTRON_TRACE=1` / `PARAKEET_TRACE=1` / `COHERE_TRACE=1` / `COHERE2_TRACE=1` print
   per-utterance stage breakdowns to stderr.
 - **Placement**: `VOIXFUL_COMPUTE=gpu|ane|cpu` pins whole-model specialization;
   `VOIXFUL_COMPUTE_DECODE=...` pins the decode-side second instance;
@@ -280,7 +236,7 @@ voixful/
 ├── Sources/
 │   ├── VoixfulSpeech/          # brand core (analyzer + protocols + types)
 │   ├── VoixfulTUI/             # reusable live-mic terminal UI
-│   ├── VoixfulEngine/          # engines: Nemotron/ Parakeet/ Cohere/ Granite/ Granite5/ TurboCTC/ Canary/ Whisper/ Qwen3ASR/ Shared/
+│   ├── VoixfulEngine/          # engines: Nemotron/ Parakeet/ Cohere/ Granite/ Granite5/ TurboCTC/ Canary/ Whisper/ Qwen3ASR/ Cohere2/ Shared/
 │   ├── VoixfulNemotronStreaming/   # NemotronStreamingTranscriber : Transcribing
 │   ├── VoixfulParakeetTDT/         # ParakeetTDTTranscriber : Transcribing
 │   ├── VoixfulCohereTranscribe/    # CohereTranscriber : Transcribing
@@ -289,11 +245,8 @@ voixful/
 │   ├── VoixfulCanaryQwen/          # CanaryTranscriber : Transcribing
 │   ├── VoixfulWhisper/             # WhisperTranscriber : Transcribing
 │   ├── VoixfulQwen3ASR/            # Qwen3ASRTranscriber : Transcribing
+│   ├── VoixfulCohereTranscribe2/   # Cohere2Transcriber : Transcribing
 │   ├── VoixfulGraniteSpeech5/      # Granite5Transcriber : Transcribing
-│   ├── VoixfulSynthesis/           # text-to-speech core (Synthesizing, AudioChunk, WAVEncoder)
-│   ├── VoixfulZonos3/              # Zonos3Synthesizer : Synthesizing
-│   ├── VoixfulSynthesis/           # text-to-speech core (Synthesizing, AudioChunk, WAVEncoder)
-│   ├── VoixfulZonos3/              # Zonos3Synthesizer : Synthesizing
 │   ├── VoixfulFullContext/         # LiveFullContextTranscriber (live mic for the above)
 │   └── VoixfulCLI/             # `voixful` executable
 ├── convert/                    # model conversion, one dir per model
@@ -304,7 +257,7 @@ voixful/
 │   ├── canary-qwen/            # SALM (Conformer + Qwen3) pipeline
 │   ├── granite-speech-5/       # SALM (Conformer + Q-Former + Granite LLM) pipeline
 │   ├── qwen3-asr/              # SALM (audio encoder + Qwen3) pipeline (0.6B + 1.7B)
-│   ├── zonos3-mini/            # TTS: GDN/attention LM + ZAC-1 decoder pipeline
+│   ├── cohere-transcribe-2/    # AED (FastConformer + GQA decoder) pipeline (Nano + 2.0)
 │   └── whisper/                # attention encoder-decoder pipeline (fixed 30 s)
 ├── Tests/ · scripts/ · fixtures/
 ```
@@ -346,6 +299,7 @@ Two licenses, by artifact type:
   | Whisper | `openai/whisper-*` | MIT |
   | Qwen3-ASR | `Qwen/Qwen3-ASR-0.6B` / `-1.7B` | Apache-2.0 |
   | Granite Speech 5.0 | `ibm-granite/granite-speech-5.0-2b` | Apache-2.0 |
+  | Cohere Transcribe 2 | `CohereLabs/cohere-transcribe-2.0-nano` / `-2.0` | Apache-2.0 |
 
   See [`MODEL_CARD.md`](MODEL_CARD.md) and the per-model `convert/*/README.md`.
 

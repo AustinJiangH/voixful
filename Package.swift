@@ -13,8 +13,6 @@ let package = Package(
     products: [
         // Brand core — the model-agnostic public contract.
         .library(name: "VoixfulSpeech", targets: ["VoixfulSpeech"]),
-        // Text-to-speech core — the model-agnostic `Synthesizing` contract.
-        .library(name: "VoixfulSynthesis", targets: ["VoixfulSynthesis"]),
         // Model-agnostic live terminal UI (mic session) — shared by every backend's CLI.
         .library(name: "VoixfulTUI", targets: ["VoixfulTUI"]),
         // Per-model backends — each a `Transcribing` conformer behind the façade.
@@ -27,8 +25,7 @@ let package = Package(
         .library(name: "VoixfulWhisper", targets: ["VoixfulWhisper"]),
         .library(name: "VoixfulQwen3ASR", targets: ["VoixfulQwen3ASR"]),
         .library(name: "VoixfulGraniteSpeech5", targets: ["VoixfulGraniteSpeech5"]),
-        // Text-to-speech backends — each a `Synthesizing` conformer.
-        .library(name: "VoixfulZonos3", targets: ["VoixfulZonos3"]),
+        .library(name: "VoixfulCohereTranscribe2", targets: ["VoixfulCohereTranscribe2"]),
         // Shared full-context (batch) transcriber lifecycle (Parakeet + Cohere).
         .library(name: "VoixfulFullContext", targets: ["VoixfulFullContext"]),
         // Umbrella: imports every backend; holds the BackendRegistry table + the
@@ -48,12 +45,6 @@ let package = Package(
         // MARK: Brand core (no model dependency)
         .target(
             name: "VoixfulSpeech",
-            dependencies: []
-        ),
-
-        // MARK: Text-to-speech core (no model dependency)
-        .target(
-            name: "VoixfulSynthesis",
             dependencies: []
         ),
 
@@ -107,11 +98,9 @@ let package = Package(
             name: "VoixfulGraniteSpeech5",
             dependencies: ["VoixfulSpeech", "VoixfulEngine", "VoixfulFullContext"]
         ),
-
-        // MARK: Text-to-speech backends (each: synthesis core façade + the engine)
         .target(
-            name: "VoixfulZonos3",
-            dependencies: ["VoixfulSynthesis", "VoixfulEngine"]
+            name: "VoixfulCohereTranscribe2",
+            dependencies: ["VoixfulSpeech", "VoixfulEngine", "VoixfulFullContext"]
         ),
 
         // MARK: Umbrella — every backend + the registry table + ResidentModel.load
@@ -130,8 +119,7 @@ let package = Package(
                 "VoixfulWhisper",
                 "VoixfulQwen3ASR",
                 "VoixfulGraniteSpeech5",
-                "VoixfulSynthesis",
-                "VoixfulZonos3",
+                "VoixfulCohereTranscribe2",
             ]
         ),
 
@@ -140,8 +128,6 @@ let package = Package(
             name: "VoixfulCLI",
             dependencies: [
                 "VoixfulSpeech",
-                "VoixfulSynthesis",
-                "VoixfulZonos3",
                 "VoixfulTUI",
                 "VoixfulKit",
                 "VoixfulNemotronStreaming",
@@ -165,13 +151,14 @@ let package = Package(
         // MARK: Core AI engine (all model runtimes) + tests
         .target(
             name: "VoixfulEngine",
-            dependencies: [],
+            // VoixfulSpeech is dependency-free; the engine uses it only for the
+            // shared conventions (`Locale.autoDetectIdentifiers`).
+            dependencies: ["VoixfulSpeech"],
             // The model registry catalog (data, not Swift) — bundled so apps
             // depending on the package read it via `Bundle.module` /
             // `ModelRegistry.bundled`. Copied verbatim so it stays human-editable.
             resources: [
                 .copy("Resources/models.json"),
-                .copy("Resources/tts-models.json"),
             ]
             // NOTE: we intentionally do NOT pass `-Xcc -DACCELERATE_NEW_LAPACK=1`
             // via `.unsafeFlags` here. SwiftPM forbids resolving a package by
@@ -183,7 +170,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VoixfulEngineTests",
-            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulParakeetTDT", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulSpeech", "VoixfulKit", "VoixfulSynthesis", "VoixfulZonos3"]
+            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulParakeetTDT", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulCohereTranscribe2", "VoixfulSpeech", "VoixfulKit"]
         ),
     ]
 )

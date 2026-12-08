@@ -13,9 +13,11 @@ final class ModelRegistryTests: XCTestCase {
         // Seventeen entries: the 6 single-checkpoint backends (nemotron, granite,
         // turboctc, cohere, canary, granite5) + Nemotron 3.5 ASR (multilingual,
         // nemotron backend) + Parakeet v2/v3 + six Whisper variants (base,
-        // base.en, small, large-v3-turbo, medium, large-v3) + Qwen3-ASR 0.6B/1.7B.
-        // Only Cohere is excluded from downloads (gated upstream).
-        XCTAssertEqual(registry.models.count, 17)
+        // base.en, small, large-v3-turbo, medium, large-v3) + Qwen3-ASR 0.6B/1.7B
+        // + Cohere Transcribe 2 Nano/2.0 (cohere2 backend).
+        XCTAssertEqual(registry.models.count, 19)
+        // Every entry but the gated Cohere Transcribe 03-2026 is downloadable.
+        XCTAssertEqual(registry.models.filter { $0.excludeFromDownloads }.map(\.id), ["cohere-transcribe-03-2026"])
     }
 
     /// `downloadDir` is set and expands its leading `~`.
@@ -179,14 +181,19 @@ final class ModelRegistryTests: XCTestCase {
         }
     }
 
-    /// The install asset follows the `<id>-palette4.aimodel` naming the convert
-    /// pipelines emit.
+    /// The install asset follows the `<id>-palette<bits>.aimodel` naming the
+    /// convert pipelines emit — `palette4` for every backend except where a
+    /// higher bit depth was chosen by measurement (Cohere Transcribe 2 ships
+    /// `palette8`: its 4-bit encoder drifts from the reference on ~half the
+    /// upstream test clips, and 6-bit encoder weights don't stay compressed at
+    /// runtime — see convert/cohere-transcribe-2/README.md).
     func testAssetNameFollowsConvention() throws {
         let registry = try ModelRegistry.load()
         for model in registry.models {
+            let bits = model.backend == "cohere2" ? "palette8" : "palette4"
             XCTAssertEqual(
-                model.download.assetName, "\(model.id)-palette4.aimodel",
-                "\(model.id): assetName should be '<id>-palette4.aimodel'"
+                model.download.assetName, "\(model.id)-\(bits).aimodel",
+                "\(model.id): assetName should be '<id>-\(bits).aimodel'"
             )
         }
     }

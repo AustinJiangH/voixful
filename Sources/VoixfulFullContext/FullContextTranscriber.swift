@@ -30,6 +30,13 @@ public protocol FullContextEngine: Actor {
     /// `CancellationError` before touching any shared state.
     func transcribe(audio: [Float]) async throws -> Transcript
 
+    /// Same as `transcribe(audio:)`, for a caller with a locale (the
+    /// transcriber's). Engines whose model takes a language prompt (Cohere
+    /// Transcribe 2) map it per call — per call rather than per engine because a
+    /// resident engine serves transcribers of different locales. The default
+    /// ignores the locale.
+    func transcribe(audio: [Float], locale: Locale?) async throws -> Transcript
+
     /// Kick off background loads of the inference functions a session will
     /// most likely need (returns immediately). Called by `prepare()` so weight
     /// materialization overlaps audio capture instead of the first transcribe.
@@ -48,6 +55,21 @@ public protocol FullContextEngine: Actor {
     /// callers transcribe longer audio by segmenting it into chunks of this
     /// size (see `LongForm`). It only bounds a single `transcribe` call.
     nonisolated var maxAudioSamples: Int { get }
+
+    /// The buffer a resident model's warm-up transcribes to pay first-pass
+    /// graph specialization (encode + decode) before the first real pass.
+    /// Default: 0.5 s of digital silence. An engine that short-circuits
+    /// silence (Cohere Transcribe 2 returns "" before encoding) overrides it
+    /// with audio that actually reaches its encoder and decoder.
+    static var warmUpAudio: [Float] { get }
+}
+
+extension FullContextEngine {
+    public func transcribe(audio: [Float], locale: Locale?) async throws -> Transcript {
+        try await transcribe(audio: audio)
+    }
+
+    public static var warmUpAudio: [Float] { [Float](repeating: 0, count: 8_000) }
 }
 
 public actor FullContextTranscriber<Engine: FullContextEngine>: Transcribing {
@@ -115,7 +137,7 @@ public actor FullContextTranscriber<Engine: FullContextEngine>: Transcribing {
             // the engine's fixed encoder window (Parakeet: 10 s) transcribes in
             // full instead of being truncated at the window. One pass when it
             // already fits.
-            let text = try await LongForm.transcribe(audio: utterance, with: engine)
+            let text = try await LongForm.transcribe(audio: utterance, with: engine, locale: locale)
             let start = utteranceStart ?? 0
             let duration = Double(samplesSeen) / 16_000.0
             let range = CMTimeRange(

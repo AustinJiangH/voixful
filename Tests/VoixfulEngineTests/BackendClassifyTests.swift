@@ -35,6 +35,16 @@ final class BackendClassifyTests: XCTestCase {
         XCTAssertEqual(ModelBackend.classify(fns(["ctc_512", "ctc_1024"])), .turboctc)
     }
 
+    func testCohere2ClaimedBeforeCohereDecodeRule() {
+        // Cohere Transcribe 2 ships `step_cohere2`; its stateless encode_<F>
+        // must not fall through to Parakeet, and it must not be confused with
+        // the 03-2026 Cohere assets (decode_*), which never carry step_cohere2.
+        XCTAssertEqual(
+            ModelBackend.classify(fns(["encode_800", "encode_1600", "encode_3500", "step_cohere2"])),
+            .cohere2)
+        XCTAssertEqual(ModelBackend.classify(fns(["encode", "decode_x4", "project_cross_kv"])), .cohere)
+    }
+
     func testCanaryByStepEntrypoint() {
         XCTAssertEqual(
             ModelBackend.classify(fns(

@@ -25,6 +25,7 @@ import VoixfulCanaryQwen
 import VoixfulWhisper
 import VoixfulQwen3ASR
 import VoixfulGraniteSpeech5
+import VoixfulCohereTranscribe2
 
 /// Inputs a batch (file/one-shot) transcriber needs.
 public struct BatchContext: Sendable {
@@ -173,6 +174,12 @@ public enum BackendRegistry {
             return fullContext(
                 Granite5Engine.self,
                 batch: { ctx in Granite5Transcriber(
+                    modelURL: ctx.modelURL, piecesURL: ctx.piecesURL, locale: ctx.locale) })
+
+        case .cohere2:
+            return fullContext(
+                Cohere2Engine.self,
+                batch: { ctx in Cohere2Transcriber(
                     modelURL: ctx.modelURL, piecesURL: ctx.piecesURL, locale: ctx.locale) })
         }
     }

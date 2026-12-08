@@ -61,17 +61,51 @@ public enum LongForm {
     /// segmenting on silence and joining the per-chunk text. One pass when the
     /// audio fits the window.
     public static func transcribe<Engine: FullContextEngine>(
-        audio: [Float], with engine: Engine
+        audio: [Float], with engine: Engine, locale: Locale? = nil
     ) async throws -> String {
         let chunk = Int(Double(engine.maxAudioSamples) * fillFraction)
         let ranges = segments(audio, chunk: chunk)
-        var parts: [String] = []
+        var joined = ""
         for range in ranges {
-            let text = try await engine.transcribe(audio: Array(audio[range])).text
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { parts.append(text) }
+            let text = try await engine.transcribe(audio: Array(audio[range]), locale: locale).text
+            joined = join(joined, text)
         }
-        return parts.joined(separator: " ")
+        return joined
+    }
+
+    /// Join two transcript pieces: trimmed, a single space between them —
+    /// except between two Chinese/Japanese characters, which are written
+    /// without spaces (upstream Cohere Transcribe 2 rejoins its chunks the same
+    /// way). Either side may be empty.
+    public static func join(_ head: String, _ tail: String) -> String {
+        let a = head.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if a.isEmpty { return b }
+        if b.isEmpty { return a }
+        if let l = a.unicodeScalars.last, let r = b.unicodeScalars.first,
+           isUnspacedScript(l), isUnspacedScript(r) {
+            return a + b
+        }
+        return a + " " + b
+    }
+
+    /// Han ideographs, kana and CJK punctuation (the scripts upstream joins
+    /// without a space).
+    static func isUnspacedScript(_ s: Unicode.Scalar) -> Bool {
+        switch s.value {
+        case 0x3000...0x303F,          // CJK symbols & punctuation (。、「」)
+             0x3040...0x30FF,          // hiragana, katakana
+             0x31F0...0x31FF,          // katakana phonetic extensions
+             0x3400...0x4DBF,          // CJK ext A
+             0x4E00...0x9FFF,          // CJK unified
+             0xF900...0xFAFF,          // CJK compatibility
+             0xFF01...0xFF0F, 0xFF1A...0xFF20, 0xFF5B...0xFF65,  // fullwidth punctuation
+             0xFF66...0xFF9F,          // halfwidth katakana
+             0x20000...0x2FA1F:        // CJK ext B+ / compatibility supplement
+            return true
+        default:
+            return false
+        }
     }
 
     /// Index of the quietest 200 ms in `[from, to)` — a cheap pause detector so
