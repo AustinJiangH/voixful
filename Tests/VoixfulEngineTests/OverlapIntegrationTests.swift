@@ -223,3 +223,58 @@ final class OverlapIntegrationTests: XCTestCase {
         XCTAssertEqual(bad, 0, "\(bad)/\(total) overlapped Cohere 2 passes differ from solo")
     }
 }
+
+// Live path with language auto-detection on a mixed-language clip: paced
+// buffers (5x real time) through LiveFullContextTranscriber, printing every
+// partial — what a live user sees while the utterance grows, including the
+// short early refreshes and the head commits (each committed head and the tail
+// detect their language independently). Gated on VOIXFUL_COHERE2_MODEL and
+// VOIXFUL_COHERE2_LIVE_CLIP (a 16 kHz WAV); VOIXFUL_COHERE2_LIVE_EXPECT may list
+// `|`-separated substrings the final transcript must contain.
+final class Cohere2LiveAutoTests: XCTestCase {
+    func testLiveAutoDetectOnMixedClip() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let model = env["VOIXFUL_COHERE2_MODEL"], let clip = env["VOIXFUL_COHERE2_LIVE_CLIP"] else {
+            throw XCTSkip("set VOIXFUL_COHERE2_MODEL and VOIXFUL_COHERE2_LIVE_CLIP")
+        }
+        let url = URL(fileURLWithPath: model)
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: clip))
+        let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))!
+        try file.read(into: buf)
+        let audio = try AudioInputConverter().convert(buf)
+
+        let live = LiveFullContextTranscriber<Cohere2Engine>(
+            modelURL: url, piecesURL: url, locale: .autoDetect, refreshStrideMS: 700)
+        try await live.prepare()
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let collector = Task { () throws -> String in
+            var final = ""
+            for try await r in live.results {
+                let text = String(r.text.characters)
+                if r.isFinal { final = text }
+                print(String(format: "[live-auto] t=%5.1fs %@ %@", CFAbsoluteTimeGetCurrent() - t0,
+                             r.isFinal ? "FINAL" : "part ", text))
+            }
+            return final
+        }
+        let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let step = 8_000   // 0.5 s buffers, fed every 0.1 s
+        var i = 0
+        while i < audio.count {
+            let n = min(step, audio.count - i)
+            let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(n))!
+            b.frameLength = AVAudioFrameCount(n)
+            audio.withUnsafeBufferPointer { src in
+                b.floatChannelData![0].update(from: src.baseAddress!.advanced(by: i), count: n)
+            }
+            try await live.consume(AnalyzerInput(buffer: b))
+            try await Task.sleep(nanoseconds: 100_000_000)
+            i += n
+        }
+        try await live.finalize()
+        let final = try await collector.value
+        for expect in (env["VOIXFUL_COHERE2_LIVE_EXPECT"] ?? "").split(separator: "|") where !expect.isEmpty {
+            XCTAssertTrue(final.contains(expect), "final transcript lacks '\(expect)': \(final)")
+        }
+    }
+}
