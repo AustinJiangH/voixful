@@ -83,7 +83,7 @@ struct Cohere2Mel {
 
     /// Fewest frames (10 ms each) whose normalized features must exceed
     /// `activeSigma` in some mel bin for the clip to count as signal. Measured
-    /// (Nano, 5 s clips): digital silence with a lone click (1 LSB .. 1e-2), two
+    /// (Nano, 5 s clips): digital silence with a lone click (1 LSB .. 0.5), two
     /// or three clicks, a 1-LSB DC offset or a sub-LSB steady tone has 0-4 such
     /// frames; the shortest real speech tried (0.1 s of the fixture in digital
     /// zeros, scaled to an 8e-6 peak) has 8; real recordings have hundreds.
@@ -91,11 +91,11 @@ struct Cohere2Mel {
     static let activeSigma: Float = 1
 
     /// Normalized log-mel for the valid frames, row-major [nMels, frames].
-    /// Returns nil — no speech — when there are fewer than 2 valid frames (std
-    /// undefined), the clip is exact zeros (a muted / permission-denied mic), or
-    /// fewer than `minActiveFrames` frames stand out from the clip's floor (see
-    /// the no-signal guard in the file header). Upstream returns nothing on all
-    /// of those inputs.
+    /// Returns nil — no speech — when the clip is shorter than `minActiveFrames`
+    /// frames (60 ms), is exact zeros (a muted / permission-denied mic), or has
+    /// fewer than `minActiveFrames` frames that stand out from its floor (see
+    /// the no-signal guard in the file header). Upstream returned nothing on
+    /// every such input measured.
     func features(_ audio: [Float]) -> (mel: [Float], frames: Int)? {
         let n = audio.count
         let valid = validFrames(samples: n)
