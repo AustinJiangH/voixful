@@ -53,6 +53,11 @@ public actor Cohere2Engine {
     private let languageIds: [String: Int32]
     private let unklangId: Int32
     private let hop: Int
+    /// Word timestamps (`encode_ts_<F>` + sidecars); nil for a text-only asset.
+    private let aligner: Cohere2Aligner?
+    /// Whether this asset carries the alignment heads (`transcribe(..., wordTimestamps: true)`
+    /// fills `Transcript.segments`; otherwise segments stay empty).
+    public nonisolated let supportsWordTimestamps: Bool
 
     static let stepName = "step_cohere2"
 
@@ -158,6 +163,8 @@ public actor Cohere2Engine {
         self.maxAudioSamples = largest.melFrames * hop
         self.detokenizer = try GraniteBPEDetokenizer(
             tokensURL: modelURL.appendingPathComponent("tokens.json"))
+        self.aligner = try Cohere2Aligner.load(modelURL: modelURL, hop: hop)
+        self.supportsWordTimestamps = aligner != nil
         self.mel = try Cohere2Mel(
             filtersURL: modelURL.appendingPathComponent("mel_filters.f32"),
             nMels: nMels, nFFT: nFFT, winLength: winLength, hop: hop, preemphasis: Float(preemph))
@@ -314,6 +321,19 @@ public actor Cohere2Engine {
         }
     }
 
+    /// `transcribe(audio:locale:)` that also times every word into
+    /// `Transcript.segments` (seconds from the start of `audio`) when
+    /// `wordTimestamps` is set and the asset has the alignment heads
+    /// (`supportsWordTimestamps`). Opt-in: it runs `encode_ts_<F>` (the encoder
+    /// plus the heads) instead of `encode_<F>`, so plain transcription pays nothing.
+    public func transcribe(audio: [Float], locale: Locale?, wordTimestamps: Bool) async throws -> Transcript {
+        if let locale, !Self.isSupported(locale) { warnUnsupported(locale) }
+        let language = Self.promptLanguage(for: locale)
+        return try await transcribeGate.withLock {
+            try await self.transcribeLocked(audio: audio, language: language, wordTimestamps: wordTimestamps)
+        }
+    }
+
     private let logger = Logger(subsystem: "VoixfulEngine", category: "Cohere2")
     private var warnedLocales: Set<String> = []
 
@@ -327,7 +347,8 @@ public actor Cohere2Engine {
             """)
     }
 
-    private func transcribeLocked(audio: [Float], language: String?) async throws -> Transcript {
+    private func transcribeLocked(audio: [Float], language: String?,
+                                  wordTimestamps: Bool = false) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         // Never more than one window: the caller (LongForm) segments longer audio.
         let clip = audio.count > maxAudioSamples ? Array(audio[..<maxAudioSamples]) : audio
@@ -353,7 +374,8 @@ public actor Cohere2Engine {
         lengthND.setInt32(at: 0, to: Int32(used))
         let tMel = CFAbsoluteTimeGetCurrent()
 
-        let encode = try await fn(window.encodeName)
+        let timed = wordTimestamps ? aligner : nil
+        let encode = try await fn(timed?.functionName(melFrames: window.melFrames) ?? window.encodeName)
         let tLoad = CFAbsoluteTimeGetCurrent()
         try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
@@ -362,6 +384,10 @@ public actor Cohere2Engine {
         guard let crossK = encOut.remove("cross_k")?.ndArray,
               let crossV = encOut.remove("cross_v")?.ndArray else {
             throw ASRError.missingOutput("cross_k/cross_v")
+        }
+        let heads = try timed.map { _ -> Cohere2Aligner.HeadOutputs in
+            guard let ctc = encOut.remove("ctc_logprobs")?.ndArray else { throw ASRError.missingOutput("ctc_logprobs") }
+            return Cohere2Aligner.HeadOutputs(ctcLogProbs: ctc, boundary: encOut.remove("boundary")?.ndArray)
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
         // A superseded pass (cancelled while encoding) stops here instead of
@@ -388,7 +414,13 @@ public actor Cohere2Engine {
             FileHandle.standardError.write(Data(line.utf8))
             FileHandle.standardError.write(Data("[cohere2/ids] \(ids.map(String.init).joined(separator: " "))\n".utf8))
         }
-        return Transcript(text: text, segments: [], language: nil)
+        var segments: [Transcript.Segment] = []
+        if let timed, let heads {
+            segments = timed.segments(
+                text: text, pieces: ids.map { detokenizer.decodeLossy([$0]) }, language: language,
+                heads: heads, encFrames: Self.encoderFrames(melFrames: used), melFrames: used)
+        }
+        return Transcript(text: text, segments: segments, language: nil)
     }
 
     // MARK: - Decode
