@@ -11,8 +11,10 @@ not gated. This is a different architecture from `convert/cohere-transcribe`
 > build 26B123, coreai-torch 0.4.4, coreai-opt 0.5.0, transformers 5.27.0).
 > Shipping builds (palette8 encoder + decoder, chosen by measurement below):
 > `cohere-transcribe-2.0-nano-palette8.aimodel` (429 MB) and
-> `cohere-transcribe-2.0-palette8.aimodel` (2050 MB). Not yet published, so both
-> `models.json` entries stay `excludeFromDownloads: true`.
+> `cohere-transcribe-2.0-palette8.aimodel` (2050 MB), published on Hugging Face
+> as `AustinJiangH/voixful-cohere-transcribe-2.0-nano` and
+> `AustinJiangH/voixful-cohere-transcribe-2.0` (repo root = the `.aimodel`
+> contents; both `models.json` entries are downloadable).
 
 ## Architecture (`model_type: cohere_asr_v2`, transformers ≥ 5.27)
 

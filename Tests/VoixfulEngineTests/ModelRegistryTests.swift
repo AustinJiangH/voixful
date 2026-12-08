@@ -14,9 +14,10 @@ final class ModelRegistryTests: XCTestCase {
         // turboctc, cohere, canary, granite5) + Nemotron 3.5 ASR (multilingual,
         // nemotron backend) + Parakeet v2/v3 + six Whisper variants (base,
         // base.en, small, large-v3-turbo, medium, large-v3) + Qwen3-ASR 0.6B/1.7B
-        // + Cohere Transcribe 2 Nano/2.0 (cohere2 backend; excluded from
-        // downloads until published).
+        // + Cohere Transcribe 2 Nano/2.0 (cohere2 backend).
         XCTAssertEqual(registry.models.count, 19)
+        // Every entry but the gated Cohere Transcribe 03-2026 is downloadable.
+        XCTAssertEqual(registry.models.filter { $0.excludeFromDownloads }.map(\.id), ["cohere-transcribe-03-2026"])
     }
 
     /// `downloadDir` is set and expands its leading `~`.
