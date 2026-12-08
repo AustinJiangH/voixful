@@ -7,7 +7,7 @@
 // mid-pass by the other call. Wrapping the body in a `SerialGate` makes the
 // second call wait until the first one has returned.
 //
-// Rule for engines (see .claude/skills/add-backend/SKILL.md): every public
+// Rule for engines: every public
 // per-call entry point of an engine actor runs its body under the engine's
 // gate — `transcribe` always, and any streaming `start`/`feed`/`finish` — even
 // when the engine keeps no per-call state on the actor today.
