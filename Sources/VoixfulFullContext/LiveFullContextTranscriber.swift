@@ -84,6 +84,26 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     /// tail keeps re-transcribing — refreshes get fast again after each
     /// commit and no audio is ever dropped.
     private var committedText = ""
+    /// Bumped by every head commit (which drops samples from `utterance`), so a
+    /// refresh result is only ever matched against the buffer it transcribed.
+    private var commitEpoch = 0
+    /// The newest completed plain refresh: it transcribed `utterance[0..<samples]`
+    /// in commit epoch `epoch` and produced `text` (the tail's text, without
+    /// `committedText`). `finalize` reuses it instead of running another pass
+    /// when nothing but silence arrived after it.
+    private var lastRefresh: (samples: Int, epoch: Int, text: String)?
+    /// Sample count of the in-flight plain refresh's snapshot (nil when none).
+    private var inFlightSamples: Int?
+    /// Woken whenever a pass (refresh or commit) finishes.
+    private var passWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The engine reported itself warm at `prepare()` (functions loaded, a pass
+    /// already done — a resident model), so no "[ preparing … ]" notice.
+    private var engineWarm = false
+    /// Loudest 20 ms frame (RMS) seen so far — the reference for "silence".
+    private var speechLevel: Float = 0
+    /// Reuse a covering refresh at finalize / refresh early on a pause.
+    /// `VOIXFUL_LIVE_REUSE=0` disables both (A/B measurement).
+    private let reuseEnabled = ProcessInfo.processInfo.environment["VOIXFUL_LIVE_REUSE"] != "0"
 
     /// New audio required before another refresh pass (16 kHz samples).
     private let refreshStride: Int
@@ -148,7 +168,11 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     }
 
     public func prepare() async throws {
-        guard engine == nil else { return }
+        if let engine {
+            // Injected (resident) engine: already loaded; usually already warm.
+            engineWarm = await engine.isWarm
+            return
+        }
         let created: Engine
         do {
             created = try await Engine(modelURL: modelURL, piecesURL: piecesURL)
@@ -178,7 +202,55 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     public func consume(_ input: AnalyzerInput) async throws {
         let samples = try converter.convert(input.buffer)
         utterance.append(contentsOf: samples)
+        trackLevel(samples)
         maybeRefresh()
+    }
+
+    // MARK: Silence
+
+    static var frame: Int { 320 }          // 20 ms
+    static var pauseSamples: Int { 4_800 } // 300 ms: a pause long enough to refresh on
+
+    private func trackLevel(_ samples: [Float]) {
+        var i = 0
+        while i + Self.frame <= samples.count {
+            speechLevel = max(speechLevel, Self.rms(samples, i..<(i + Self.frame)))
+            i += Self.frame
+        }
+    }
+
+    static func rms(_ a: [Float], _ r: Range<Int>) -> Float {
+        var e: Float = 0
+        for j in r { e += a[j] * a[j] }
+        return (e / Float(max(1, r.count))).squareRoot()
+    }
+
+    /// Below this frame RMS counts as silence: well under the loudest speech
+    /// so far (an adaptive floor for mic gain and room noise).
+    private var silenceLevel: Float { max(0.06 * speechLevel, 3e-4) }
+
+    /// Every 20 ms frame of `utterance[range]` is silent.
+    private func isSilent(_ range: Range<Int>) -> Bool {
+        guard speechLevel > 0 else { return true }
+        let floor = silenceLevel
+        var i = range.lowerBound
+        while i < range.upperBound {
+            let end = min(i + Self.frame, range.upperBound)
+            if Self.rms(utterance, i..<end) >= floor { return false }
+            i = end
+        }
+        return true
+    }
+
+    /// The speaker just paused: the last 300 ms are silent and there was
+    /// speech since the last refresh started. Refreshing now (rather than
+    /// after a full stride) means that when the key is released during the
+    /// pause, a pass covering all of the speech is already done or running.
+    private var pausedAfterSpeech: Bool {
+        let n = utterance.count
+        guard reuseEnabled, n - samplesAtLastRefresh >= Self.pauseSamples else { return false }
+        return isSilent((n - Self.pauseSamples)..<n)
+            && !isSilent(samplesAtLastRefresh..<(n - Self.pauseSamples))
     }
 
     /// Kick a volatile re-transcribe pass if enough new audio arrived and no
@@ -188,8 +260,9 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     /// mic feed is never blocked.
     private func maybeRefresh() {
         guard !cancelled, !finalizing, let engine, !commitInFlight, !refreshInFlight,
-              utterance.count - samplesAtLastRefresh >= refreshStride else { return }
-        if !producedFirstResult {
+              utterance.count - samplesAtLastRefresh >= refreshStride || pausedAfterSpeech
+        else { return }
+        if !producedFirstResult && !engineWarm {
             continuation.yield(TranscriptionResult(
                 text: AttributedString("[ preparing \(modelName) — first pass can take a while ]"),
                 range: CMTimeRange(start: .zero, duration: .zero),
@@ -207,6 +280,7 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
                     // LongForm keeps the head safe even if it ever exceeds the
                     // window; on a transcribe error we must NOT drop the samples.
                     let text = try await LongForm.transcribe(audio: head, with: engine, locale: locale)
+                    FullContextWarmth.mark(engine)
                     self.commitHead(text: text, samples: splitAt)
                 } catch {
                     self.commitFailed()
@@ -223,8 +297,14 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
         let snapshot = utterance
         let prefix = committedText
         let locale = self.locale
+        let epoch = commitEpoch
+        inFlightSamples = snapshot.count
         refreshTask = Task { [continuation] in
             let transcript = try? await engine.transcribe(audio: snapshot, locale: locale)
+            if let transcript {
+                FullContextWarmth.mark(engine)
+                self.recordRefresh(samples: snapshot.count, epoch: epoch, text: transcript.text)
+            }
             if gen == self.refreshGeneration, let transcript {
                 let joined = LongForm.join(prefix, transcript.text)
                 continuation.yield(TranscriptionResult(
@@ -244,8 +324,42 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     /// we skip to keep the intent explicit.
     private func refreshDone(gen: Int) {
         producedFirstResult = true
+        defer { wakePassWaiters() }
         guard gen == refreshGeneration else { return }
         refreshInFlight = false
+        inFlightSamples = nil
+    }
+
+    private func recordRefresh(samples: Int, epoch: Int, text: String) {
+        guard epoch == commitEpoch, samples >= (lastRefresh?.samples ?? 0) || lastRefresh?.epoch != epoch
+        else { return }
+        lastRefresh = (samples, epoch, text)
+    }
+
+    private func wakePassWaiters() {
+        let waiters = passWaiters
+        passWaiters = []
+        for w in waiters { w.resume() }
+    }
+
+    /// Suspend until the next pass (refresh or commit) finishes.
+    private func waitForPass() async {
+        await withCheckedContinuation { passWaiters.append($0) }
+    }
+
+    /// A completed refresh that covers everything `finalize` would transcribe:
+    /// same commit epoch, one pass (fits a LongForm chunk), and nothing but
+    /// silence after it. Its text IS the final pass's text up to trailing
+    /// silence, so finalize can skip the pass.
+    private func reusableRefresh(engine: Engine) -> String? {
+        guard reuseEnabled, let last = lastRefresh, last.epoch == commitEpoch,
+              last.samples <= utterance.count,
+              utterance.count <= Int(Double(engine.maxAudioSamples) * LongForm.fillFraction)
+        else { return nil }
+        if last.samples == utterance.count || isSilent(last.samples..<utterance.count) {
+            return last.text
+        }
+        return nil
     }
 
     private func commitHead(text: String, samples: Int) {
@@ -256,7 +370,10 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
         committedText = LongForm.join(committedText, text)
         utterance.removeFirst(min(samples, utterance.count))
         samplesAtLastRefresh = 0
+        commitEpoch &+= 1
+        lastRefresh = nil
         commitInFlight = false
+        wakePassWaiters()
         maybeRefresh()  // tail may already be past the refresh stride
     }
 
@@ -267,6 +384,7 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
     private func commitFailed() {
         commitInFlight = false
         samplesAtLastRefresh = 0
+        wakePassWaiters()
     }
 
     public func finalize() async throws {
@@ -280,29 +398,37 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
         guard let engine else { continuation.finish(); return }
         do {
             finalizing = true
-            // A plain volatile refresh is about to be superseded by the final
-            // pass, so don't wait it out: bump the generation (its result, if it
-            // ever lands, is now stale and won't yield) and — when no head-commit
-            // is in flight — drop our in-flight flag and cancel the detached pass
-            // so it stops burning the ANE and frees it for the final sooner (the
-            // final then waits on the engine's gate only until that pass hits
-            // its next cancellation checkpoint — never runs alongside it). A
-            // head-commit, by contrast, mutates committedText/utterance and must
-            // never be cancelled: leave `refreshTask` alone while one is running.
+            // Wait out an in-flight HEAD COMMIT first so the tail buffer and
+            // committedText are settled before the final (it is not
+            // abandonable: it mutates committedText/utterance).
+            while commitInFlight { await waitForPass() }
+            // An in-flight plain refresh whose snapshot already covers
+            // everything but silence will produce exactly the final's text:
+            // let it finish (its result is reused below) instead of cancelling
+            // it and running the same pass again.
+            if reuseEnabled, refreshInFlight, let n = inFlightSamples, n <= utterance.count,
+               n == utterance.count || isSilent(n..<utterance.count) {
+                while refreshInFlight { await waitForPass() }
+            }
+            // Any other plain refresh is about to be superseded by the final
+            // pass, so don't wait it out: bump the generation (its result, if
+            // it ever lands, is stale and won't yield), drop our in-flight flag
+            // and cancel the detached pass so it stops at its next checkpoint
+            // and frees the engine for the final sooner (the final then waits
+            // on the engine's gate only until that pass leaves — never runs
+            // alongside it).
             refreshGeneration &+= 1
-            if !commitInFlight {
-                refreshInFlight = false
-                refreshTask?.cancel()
-            }
-            // Still wait out an in-flight HEAD COMMIT so the tail buffer and
-            // committedText are settled before the final pass (it is not
-            // abandonable — see above).
-            while commitInFlight {
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
+            refreshInFlight = false
+            inFlightSamples = nil
+            refreshTask?.cancel()
             // Segment defensively: the tail is normally below the window after
             // commits, but a final burst with no pause could push it over.
-            let tail = try await LongForm.transcribe(audio: utterance, with: engine, locale: locale)
+            let tail: String
+            if let reused = reusableRefresh(engine: engine) {
+                tail = reused
+            } else {
+                tail = try await LongForm.transcribe(audio: utterance, with: engine, locale: locale)
+            }
             let full = LongForm.join(committedText, tail)
             let duration = Double(utterance.count) / 16_000.0
             continuation.yield(TranscriptionResult(

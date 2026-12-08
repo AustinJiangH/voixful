@@ -34,7 +34,9 @@ package struct FullContextResidentBackend<Engine: FullContextEngine>: ResidentMo
         // 0.5 s @ 16 kHz (silence unless the engine overrides `warmUpAudio`) →
         // pay first-pass graph specialization off the hot path. Best-effort: a
         // warm failure just means the first real pass eats the cost instead.
-        _ = try? await engine.transcribe(audio: Engine.warmUpAudio)
+        if (try? await engine.transcribe(audio: Engine.warmUpAudio)) != nil {
+            FullContextWarmth.mark(engine)
+        }
     }
 
     package func makeTranscriber(_ engine: Engine, locale: Locale?) -> LiveFullContextTranscriber<Engine> {

@@ -169,6 +169,10 @@ final class LiveFinalizeLatencyTests: XCTestCase {
         try await feed([Float](repeating: 5, count: 3_200), into: live)
         await poll { gate.inFlight == 1 }
         XCTAssertEqual(gate.inFlight, 1, "a plain refresh pass should be in flight")
+        // More speech arrives after the pass started (the mic tail on release),
+        // so the in-flight pass does NOT cover the utterance: its result would
+        // be thrown away. (Same value → still one word "w5".)
+        try await feed([Float](repeating: 5, count: 320), into: live)
 
         // finalize runs concurrently so we can open the gate for the FINAL pass
         // only after the volatile pass has been abandoned.
@@ -311,5 +315,86 @@ final class LiveFinalizeLatencyTests: XCTestCase {
 
         await t.cancel()
         await model.unload()
+    }
+
+    // MARK: - Reuse: no second pass over the same audio
+
+    // Release while a refresh that already covers every sample is in flight:
+    // its result IS the final's, so finalize lets it finish and reuses it —
+    // exactly one pass, none cancelled.
+    func testFinalizeReusesCoveringInFlightRefresh() async throws {
+        gate.reset()
+        let live = makeLive()
+        try await live.prepare()
+        let collector = collect(live)
+        try await feed([Float](repeating: 5, count: 3_200), into: live)
+        await poll { gate.inFlight == 1 }
+        let fin = Task { try await live.finalize() }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(gate.bailed, 0, "a covering refresh must not be cancelled")
+        gate.open()
+        try await fin.value
+        let finals = await collector.value.filter { $0.isFinal }
+        XCTAssertEqual(finals.map { String($0.text.characters) }, ["w5"])
+        XCTAssertEqual(gate.completed, 1, "the refresh is the final: no second pass")
+        XCTAssertEqual(gate.bailed, 0)
+    }
+
+    // A completed refresh followed by nothing but silence (the speaker paused,
+    // then released): the final reuses it without running a pass.
+    func testFinalizeReusesCompletedRefreshWhenOnlySilenceFollows() async throws {
+        gate.reset()
+        gate.open()
+        let live = makeLive()
+        try await live.prepare()
+        let collector = collect(live)
+        try await feed([Float](repeating: 5, count: 3_200), into: live)
+        await poll { gate.completed == 1 }
+        try await feed([Float](repeating: 0, count: 800), into: live)   // < one stride
+        try await live.finalize()
+        let finals = await collector.value.filter { $0.isFinal }
+        XCTAssertEqual(finals.map { String($0.text.characters) }, ["w5"])
+        XCTAssertEqual(gate.completed, 1, "silence after the refresh needs no final pass")
+    }
+
+    // Speech after the last refresh: the final must transcribe it (no reuse).
+    func testFinalizeRunsPassWhenSpeechFollowsRefresh() async throws {
+        gate.reset()
+        gate.open()
+        let live = makeLive()
+        try await live.prepare()
+        let collector = collect(live)
+        try await feed([Float](repeating: 5, count: 3_200), into: live)
+        await poll { gate.completed == 1 }
+        try await feed([Float](repeating: 0, count: 400) + [Float](repeating: 6, count: 800), into: live)
+        try await live.finalize()
+        let finals = await collector.value.filter { $0.isFinal }
+        XCTAssertEqual(finals.map { String($0.text.characters) }, ["w5 w6"])
+        XCTAssertEqual(gate.completed, 2)
+    }
+
+    // MARK: - "[ preparing … ]" only for a cold engine
+
+    func testPreparingNoticeOnlyForColdEngine() async throws {
+        gate.reset()
+        gate.open()
+        let engine = try await GatedWordMock(modelURL: nul, piecesURL: nul)
+        func partials(of live: LiveFullContextTranscriber<GatedWordMock>) async throws -> [String] {
+            try await live.prepare()
+            let collector = collect(live)
+            try await feed([Float](repeating: 5, count: 3_200), into: live)
+            await poll { gate.inFlight == 0 && gate.completed >= 1 }
+            try await live.finalize()
+            return await collector.value.filter { !$0.isFinal }.map { String($0.text.characters) }
+        }
+        let cold = try await partials(of: LiveFullContextTranscriber(engine: engine, piecesURL: nul,
+                                                                     refreshStrideMS: 100))
+        XCTAssertTrue(cold.contains { $0.hasPrefix("[ preparing") }, "a cold engine shows the notice: \(cold)")
+        // That session's passes warmed the engine: the next session shows none.
+        let isWarm = await engine.isWarm
+        XCTAssertTrue(isWarm)
+        let warm = try await partials(of: LiveFullContextTranscriber(engine: engine, piecesURL: nul,
+                                                                     refreshStrideMS: 100))
+        XCTAssertFalse(warm.contains { $0.hasPrefix("[ preparing") }, "a warm engine shows no notice: \(warm)")
     }
 }

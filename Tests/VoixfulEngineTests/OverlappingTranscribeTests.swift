@@ -139,6 +139,9 @@ final class OverlappingTranscribeTests: XCTestCase {
             try await live.prepare()
             let final = finalText(of: live)
             try await live.consume(input(clip))
+            // The mic tail: more speech after the refresh launched, so the
+            // final pass cannot reuse it and must overlap it.
+            try await live.consume(input([Float](repeating: 4, count: 320)))
             try await live.finalize()
             let text = await final.value
             XCTAssertEqual(text, "w3 w4")
