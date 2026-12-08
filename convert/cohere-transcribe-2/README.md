@@ -1,0 +1,240 @@
+# convert/cohere-transcribe-2 — Cohere Transcribe 2 (Nano / 2.0) → Core AI `.aimodel`
+
+Converts **Cohere Transcribe 2** — [`CohereLabs/cohere-transcribe-2.0-nano`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+(450M) and [`CohereLabs/cohere-transcribe-2.0`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
+(2B), released 2026-12-07 — into Core AI `.aimodel` assets for the `cohere2`
+backend (`Sources/VoixfulEngine/Cohere2/`). Both checkpoints are Apache-2.0 and
+not gated. This is a different architecture from `convert/cohere-transcribe`
+(the 03-2026 model); nothing is shared with it.
+
+> **Status: both sizes converted and validated on-device** (M5 Pro, macOS 27
+> build 26B123, coreai-torch 0.4.4, coreai-opt 0.5.0, transformers 5.27.0).
+> Shipping builds (palette8 encoder + decoder, chosen by measurement below):
+> `cohere-transcribe-2.0-nano-palette8.aimodel` (429 MB) and
+> `cohere-transcribe-2.0-palette8.aimodel` (2050 MB). Not yet published, so both
+> `models.json` entries stay `excludeFromDownloads: true`.
+
+## Architecture (`model_type: cohere_asr_v2`, transformers ≥ 5.27)
+
+| | Nano | 2.0 |
+|---|---|---|
+| encoder | FastConformer, 24 × 768, 8 heads, FF 2304 | 48 × 1280, 8 heads, FF 3840 |
+| encoder details | conv subsampling ×8 (k3/s2, depthwise-separable), RoPE, per-head QK RMSNorm, SwiGLU macaron FFs, RMSNorm (eps 2.4e-10), conv module k9 + BatchNorm | same |
+| projector | linear 768 → 1024 | 1280 → 1024 |
+| decoder | 4 layers, hidden 1024, 8 heads / 4 KV heads (GQA), head_dim 128, RoPE, QK norm, SwiGLU 3072, cross-attention (QK norm, no RoPE) | 8 layers, same widths |
+| vocab | 16384, tied embedding / output head, byte-fallback BPE (`tokenizer.json`) | same |
+| front end | 128-bin slaney log-mel, preemphasis 0.97, n_fft 512 / win 400 / hop 160, **zero**-padded centred STFT, per-feature normalization | same |
+
+Not exported: the alignment head (word timestamps) and `fp8_scales.safetensors`.
+
+## `.aimodel` entrypoints (the detection + engine contract)
+
+```
+encode_<F>(mel [1,128,F] f32, length [1] i32)            # F = 800 / 1600 / 3500 mel frames (8 / 16 / 35 s)
+    -> cross_k, cross_v [L, 8, 438, 128] f16             # every decoder layer's cross-attn K/V (k_norm applied),
+                                                         # zero-padded to the 35 s window's 438 frames
+step_cohere2(tok [1] i32, pos [1] i32, enc_len [1] i32, cross_k, cross_v)
+    + states k_cache / v_cache [L, 4, 512, 128] f16      # one-hot blend writes
+    -> token [1] i32                                     # greedy argmax in-graph
+```
+
+`step_cohere2` is the detection key (`ModelBackend.classify` checks it before the
+03-2026 Cohere `decode_*` rule). Bundled inside the asset dir: `cohere2.json`
+(geometry, window table, prompt / mode / language token ids), `tokens.json`
+(id → bytes, for host detokenize) and `mel_filters.f32` (the processor's exact
+`[128, 257]` slaney filterbank).
+
+Host glue (Swift engine, mirrored in `pipeline.py`): log-mel on the host
+(`Cohere2Mel`), smallest window that fits, `encode_<F>`, then `step_cohere2` over
+the 6-token prompt `▁ <|startofcontext|><|startoftranscript|><|pnc|><|mode|><|lang|>`
+(positions 0–5) and greedily until `<|endoftext|>` (512 positions max, like
+upstream's `max_length`).
+
+`length` drives in-graph masks that make a padded window exactly equal to HF's
+unpadded forward: the subsampler zeroes padded steps after every conv, encoder
+attention masks padded keys, the conv module zeroes padded frames before the
+depthwise conv, and the decoder masks cross-attention keys ≥ `enc_len`.
+
+### Core AI choices
+
+- **fp16-safe RMSNorm.** The encoder's last blocks carry values up to ~900;
+  squaring them in RMSNorm overflows fp16 (GPU / ANE). Each norm pre-scales its
+  input by a power of two calibrated on the fixture + one upstream clip per
+  language (`calibrate_norm_scales`: max |x|/s ≤ 16). Exact in fp32.
+- **KV cache** as Core AI states with one-hot blend writes (the shallow decoder
+  graph is where that pattern is safe); **cross K/V as plain inputs** (torch.export
+  bakes read-only buffers as constants, so they cannot be states).
+- **GQA** with a 4-D `repeat_interleave`; no 5-D reshapes, no data-dependent
+  gathers beyond the token embedding and the RoPE row (`F.embedding(pos)`).
+- **Mel on the host**, not in-graph: power spectra overflow fp16 and the
+  per-feature statistics depend on the whole clip.
+
+## Setup
+
+Own venv (do **not** share with `convert/cohere-transcribe`, which pins
+`transformers<5`):
+
+```sh
+uv venv -p 3.12 .venv
+source .venv/bin/activate              # must be ACTIVE: coreai_opt JIT-builds a C++ ext (ninja)
+uv pip install -e .
+uv pip install --pre "coreai-opt>=0.2.1"
+```
+
+## Convert
+
+```sh
+python -m cohere2_convert.convert --model nano \
+    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8.aimodel
+python -m cohere2_convert.convert --model 2.0 \
+    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-palette8.aimodel
+```
+
+Options: `--windows 800,1600,3500`, `--quantize none|palette4|palette6|palette8`
+(encoder + projector; default palette8), `--conv-quantize auto|same|none|palette*`, `--decoder-quantize same|none|palette4|palette6|palette8`
+(decoder incl. its cross-attention K/V projections), `--check-wav` (default: the
+calibration clips), `--no-export`. The converter refuses to overwrite an existing
+output (a stale `coreai-cache` specialization would decode garbage).
+
+## Parity
+
+```sh
+python -m cohere2_convert.parity --model nano --torch                  # export wrappers vs HF
+python -m cohere2_convert.parity --model nano --asset <x>.aimodel \
+    --voixful ../../.build/release/voixful [--compute ane:ane] [--mode clean]
+```
+
+Clips: the upstream repos' `tests/audio` (two FLEURS clips per language, 14
+languages) plus `fixtures/sample.wav`, each decoded with its language passed
+explicitly. The reference is upstream `generate` (greedy) with **dither 0** —
+NeMo's front end, which the Swift engine ports; transformers' default adds a
+seeded 1e-5 dither (`--dither` reproduces it). Token agreement uses the ids the
+engine prints under `COHERE2_TRACE=1`.
+
+## Measurements (M5 Pro, encoder + decoder on the ANE)
+
+Parity columns: 29 clips (2 FLEURS clips × 14 languages + `fixtures/sample.wav`),
+language explicit, `clean` mode, vs upstream transformers fp32 (dither 0). "WER
+vs human" is the mean over the 29 clips (CER for zh/ja/ko) against the FLEURS
+references; upstream itself scores 10.35 (Nano) / 9.02 (2.0) on the same clips.
+Timing: warm CLI pass on the 5.5 s fixture (`COHERE2_TRACE=1`: encode + decode;
+mel is ~1 ms), peak RSS from `/usr/bin/time -l`, function load per process.
+
+**Nano** (unquantized export was 29/29 token-exact incl. the Swift mel — the
+whole port is exact; every diff below is palettization):
+
+| build (encoder / decoder) | size | token-exact | WER vs upstream | WER vs human | warm pass | per step | peak RSS | load |
+|---|---|---|---|---|---|---|---|---|
+| none (fp32) | 1694 MB | 29/29 | 0 | 10.35 | 150 ms | 3.0 ms | 9.6 GB | 1.15 s |
+| palette4 / palette4 | 225 MB | 16/29 | 1.97 % | 10.80 | — | — | — | — |
+| palette4 / palette6 | 240 MB | 16/29 | 1.26 % | 11.09 | 151 ms | 3.0 ms | 1.35 GB | 0.26 s |
+| palette6 / palette6 (all Conv1d 6-bit) | — | fails to specialize (`mps.permute` type inference on the palettized pointwise Conv1d) | | | | | | |
+| palette6 (Conv1d 8-bit) / palette6 | 339 MB | 24/29 | 0.35 % | 10.22 | — | — | — | — |
+| palette6 (Conv1d 8-bit) / palette8 | 358 MB | 26/29 | 0.29 % | 10.22 | 220 ms | 5.1 ms | **7.9 GB** | 0.94 s |
+| palette8 / palette4 | 389 MB | 19/29 | 0.96 % | 9.97 | 214 ms | 5.0 ms | 0.85 GB | 0.24 s |
+| palette8 / palette6 | 410 MB | 24/29 | 0.31 % | 10.12 | 152 ms | 3.0 ms | 1.71 GB | 0.29 s |
+| **palette8 / palette8 (shipped)** | **429 MB** | **25/29** | **0.23 %** | **10.12** | **221 ms** | **5.2 ms** | **0.94 GB** | **0.25 s** |
+
+**2.0 (2B):**
+
+| build | size | token-exact | WER vs upstream | WER vs human | warm pass | per step | peak RSS | load |
+|---|---|---|---|---|---|---|---|---|
+| **palette8 / palette8 (shipped)** | **2050 MB** | **29/29** | **0** | **9.02** | **405 ms** | **8.2 ms** | **4.3 GB** | **0.64 s** |
+| palette4 / palette6 | 1073 MB | 19/29 | 0.80 % | 9.16 | 304 ms | 5.3 ms | 3.7 GB | 0.68 s |
+
+Findings:
+- **4-bit encoders drift** on about half the clips (a word or a punctuation
+  mark each) for both sizes; the decoder's bit depth matters much less.
+- **6-bit encoder weights don't stay compressed at runtime** on this OS: 7.9 GB
+  RSS and ~1 s load for a 358 MB asset (palette4 / palette8 stay at ~1 GB).
+  With 6-bit pointwise Conv1d the asset does not even specialize, hence the
+  converter's `--conv-quantize auto` (Conv1d at 8-bit under a palette6 encoder).
+- Per-step decode cost depends on the decoder palette in a non-monotonic way
+  (palette6 3.0 ms, palette4/palette8 5.0–5.2 ms on Nano), all well below the
+  encoder cost for typical clips.
+- Shipped palette8/palette8 for both: best fidelity per byte that keeps memory
+  low (Nano 0.94 GB peak). Nano palette8/palette6 is the faster alternative
+  (152 ms, 1.7 GB peak); 2.0 palette4/palette6 halves the download (1.07 GB) for
+  +0.14 pt WER on these clips.
+
+**Placement** (shipped builds, 5.5 s fixture): ANE/ANE (default) = GPU/GPU
+timings and RSS (the runtime appears to place both the same); CPU encoder is
+2.8× (Nano 161 ms) / 5.6× (2.0 855 ms) slower with 2–2.5× the RSS. Transcripts
+are identical across CPU / GPU / ANE on a 13-clip subset, so the fp16 encoder is
+safe (thanks to the norm pre-scales) and every remaining diff is palettization.
+
+**Latency / RTF / cold start** (shipped builds, warm passes excluding the
+one-time function load; `voixful transcribe`):
+
+| | 5.5 s fixture | 25.7 s clip | 68.4 s clip (3 long-form passes) | cold first run (empty specialization cache) |
+|---|---|---|---|---|
+| Nano | 227 ms (RTF 0.041) | 477 ms (0.019) | 1.28 s (0.019) | 6.0 s wall, 1.2 GB peak |
+| 2.0 | 420 ms (0.076) | 943 ms (0.037) | 2.61 s (0.038) | 14.6 s wall, 4.9 GB peak |
+
+Warm whole-process wall for the fixture: Nano 0.51 s, 2.0 1.13 s (function loads
+0.25 / 0.64 s, hidden by `prepare()` prewarm in session use).
+
+**End to end** (CLI): 68 s English and 61 s German clips transcribe in three
+long-form chunks; 0.3 s / 0.6 s clips give "The quick." / "The quick brown";
+pure digital silence, 5 s of faint noise and a sub-frame clip give an empty
+transcript. Digital silence needed an engine guard: on exact zeros the port's
+features are exactly 0 (upstream's float32 statistics leave a constant −0.276),
+and Nano then hallucinated a sentence with an explicit language.
+
+## Language selection, auto-detection and code-switching
+
+`--language <locale>` / a `Locale` picks the prompt's language token;
+`--language auto` (`und`, `mul`; `Locale.autoDetect` in Swift) sends
+`<|unklang|>` and the model detects the language — and may switch languages
+within the utterance. Nothing on the Voixful side pins one language: the prompt
+is just the one token, every long-form chunk and every live refresh is a separate
+pass that detects on its own, the detokenizer does no language-specific
+normalization, and chunks are rejoined with a space except between two
+Chinese/Japanese characters. The model never reports the language it chose, so
+`detectedLanguage` stays nil.
+
+`codeswitch.py` measures auto vs explicit (mixed error rate: WER with Han/kana
+characters as single tokens), on device, against upstream transformers on the
+same audio (both sizes: on-device results equal upstream's except for a few
+single words):
+
+| set | clips | Nano auto | Nano explicit | 2.0 auto | 2.0 explicit |
+|---|---|---|---|---|---|
+| short monolingual `say` phrases, 1.0–3.5 s, 9 languages | 18 | 0.50 | **0.09** | 0.22 | **0.04** |
+| intra-sentence switches (`say`, same voice, 3.4–4.8 s, 10 pairs) | 10 | 0.41 | **0.25** | 0.35 | **0.19** |
+| two FLEURS clips of different languages, ~20 s | 7 | 0.28 | **0.26** | 0.21 | **0.18** |
+| FLEURS single-language clips (10–26 s, parity set) | 29 | ≈ explicit (26/29 token-identical to upstream auto) | | ≈ explicit (28/29) | |
+
+What we see:
+- **Short audio:** auto mis-detects 1 s phrases (German "Bis morgen früh." →
+  "This Morgan 3."; Korean/Chinese → Japanese kana) on both sizes, and Nano also
+  a 3 s Korean phrase. Explicit gets them right. Live mode shows the same:
+  growing prefixes of the mixed clips are in the same language under auto and
+  explicit from 2 s on (a few single-word differences), but 1 s prefixes can come out in the wrong language (Arabic → Japanese on
+  Nano, French/Arabic → English on 2.0); later refreshes correct it.
+- **Intra-sentence switching works when the language model "expects" it:**
+  en↔de, de↔en, zh↔en, ja↔en, en↔es transcribe both languages verbatim in auto
+  (and even with the first language explicit). Romance/Korean-first phrases
+  synthesized by `say` (es, pt, fr, it, ko + English insert) are mostly garbled
+  in auto on both sizes; with the first language explicit they improve but the
+  English insert is often lost. These are 3–5 s TTS clips, i.e. inside the
+  model's documented weak spot (auto under ~4 s).
+- **Language change between sentences in one ~20 s pass:** the model sometimes
+  transcribes only one of the two sentences — in auto *and* explicit, on both
+  sizes and in upstream transformers (e.g. en→de: only the German sentence;
+  ja→en: only the Japanese), and 2.0 in auto rewrote a French sentence partly in
+  Spanish before a Spanish one. Long audio is better: 35 s chunks are decoded
+  independently, so a 75 s en→de→fr recording came out fully correct in auto on
+  both sizes, through the CLI and through the live transcriber (head commits
+  every ~24 s; partials switch language as the utterance grows).
+- **Default:** explicit (the locale; the CLI default stays `en-US`). It is never
+  worse when the language is known and much better on short audio — the live
+  path's early partials and short dictations. Use auto for unknown or changing
+  languages, ideally on recordings longer than a few seconds per language.
+
+## License
+
+- Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).
+- `.aimodel` weights → derived from `CohereLabs/cohere-transcribe-2.0-nano` /
+  `CohereLabs/cohere-transcribe-2.0` (**Apache-2.0** upstream, © Cohere); retain
+  the upstream license and attribution when redistributing.

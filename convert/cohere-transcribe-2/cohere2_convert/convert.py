@@ -12,8 +12,8 @@ float32) so the host mel is bit-for-bit the processor's.
 
 Usage:
   python -m cohere2_convert.convert --model nano \\
-      --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette6.aimodel \\
-      [--windows 800,1600,3500] [--quantize none|palette4|palette6|palette8] \\
+      --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8.aimodel \\
+      [--windows 800,1600,3500] [--quantize none|palette4|palette6|palette8 (default palette8)] \\
       [--decoder-quantize same|none|palette4|palette6|palette8] [--check-wav a.wav ...]
 """
 
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="nano", help="nano | 2.0 (or a HF repo id)")
     ap.add_argument("--output", required=False)
     ap.add_argument("--windows", default=",".join(map(str, DEFAULT_WINDOWS)))
-    ap.add_argument("--quantize", choices=["none", *PRESETS], default="palette6",
+    ap.add_argument("--quantize", choices=["none", *PRESETS], default="palette8",
                     help="encoder (+ projector) palettization")
     ap.add_argument("--decoder-quantize", choices=["same", "none", *PRESETS], default="same",
                     help="decoder palettization (incl. its cross-attention K/V projections)")

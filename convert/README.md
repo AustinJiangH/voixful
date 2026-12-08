@@ -35,13 +35,16 @@ convert/
 ├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3)
 │   ├── pyproject.toml · README.md
 │   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; enc palette4 + dec palette6)
+├── cohere-transcribe-2/      ← Cohere Transcribe 2 Nano / 2.0 (AED: FastConformer + GQA decoder)
+│   ├── pyproject.toml · README.md
+│   └── cohere2_convert/      ← convert.py (--model nano|2.0; palette8) / parity.py / codeswitch.py
 └── whisper/                  ← OpenAI Whisper (attention encoder-decoder)
     ├── pyproject.toml · README.md
     └── whisper_convert/      ← convert.py / extract.py / export.py / models.py
 ```
 
 Each model is self-contained (own `pyproject.toml`, own package, own license note);
-all expose `convert.py --quantize {none,int8,palette4,palette6}`.
+all expose `convert.py --quantize {none,int8,palette4,palette6}` (cohere-transcribe-2 also `palette8`).
 
 ## Adding a new model
 
@@ -107,4 +110,6 @@ so these compressed models run only via the streaming `feed()` path — the batc
   - **Canary-Qwen** (`nvidia/canary-qwen-2.5b`) → **CC-BY-4.0** (attribution only).
   - **Qwen3-ASR** (`Qwen/Qwen3-ASR-0.6B`, `Qwen/Qwen3-ASR-1.7B`) → **Apache-2.0**
     (upstream weights; retain attribution).
+  - **Cohere Transcribe 2** (`CohereLabs/cohere-transcribe-2.0-nano`, `CohereLabs/cohere-transcribe-2.0`)
+    → **Apache-2.0** (upstream weights; retain attribution). Not gated, unlike the 03-2026 model.
   - **Whisper** (`openai/whisper-*`) → **MIT** (upstream weights; retain attribution).
