@@ -1,8 +1,9 @@
 // VoixfulFullContext — residency for the full-context (batch) backends.
 //
 // `ResidentFullContextModel<Engine>` is the shared `ResidentModelActor` lifecycle
-// wired to a `FullContextEngine`: load = open asset + prewarm, warm = run a 0.5 s
-// silent buffer to pay first-pass specialization, and each vended transcriber is
+// wired to a `FullContextEngine`: load = open asset + prewarm, warm = run the
+// engine's `warmUpAudio` (0.5 s; silence unless the engine overrides it) to pay
+// first-pass specialization, and each vended transcriber is
 // a `LiveFullContextTranscriber` built around the SHARED engine.
 //
 // warmUp() window caveat: full-context engines are window-laddered
@@ -30,11 +31,10 @@ package struct FullContextResidentBackend<Engine: FullContextEngine>: ResidentMo
     }
 
     package func warm(_ engine: Engine) async {
-        // 0.5 s @ 16 kHz of silence → pay first-pass graph specialization off the
-        // hot path. Best-effort: a warm failure just means the first real pass
-        // eats the cost instead.
-        let silent = [Float](repeating: 0, count: 8_000)
-        _ = try? await engine.transcribe(audio: silent)
+        // 0.5 s @ 16 kHz (silence unless the engine overrides `warmUpAudio`) →
+        // pay first-pass graph specialization off the hot path. Best-effort: a
+        // warm failure just means the first real pass eats the cost instead.
+        _ = try? await engine.transcribe(audio: Engine.warmUpAudio)
     }
 
     package func makeTranscriber(_ engine: Engine, locale: Locale?) -> LiveFullContextTranscriber<Engine> {

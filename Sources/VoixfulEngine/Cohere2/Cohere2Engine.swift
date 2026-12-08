@@ -25,6 +25,8 @@
 
 import CoreAI
 import Foundation
+import os.log
+import VoixfulSpeech
 
 public actor Cohere2Engine {
     private let model: AIModel                        // encoder instance
@@ -57,20 +59,46 @@ public actor Cohere2Engine {
     /// Language codes the model was trained on (its prompt's language slot).
     public static let languages = ["ar", "de", "el", "en", "es", "fr", "it", "ja",
                                    "ko", "nl", "pl", "pt", "vi", "zh"]
-    /// BCP-47 tags that explicitly request language detection (same set as
-    /// Nemotron 3.5's `Language.autoDetectTags`).
-    public static let autoDetectTags: Set<String> = ["auto", "und", "mul"]
+    /// BCP-47 tags that explicitly request language detection — the shared
+    /// `Locale.autoDetectIdentifiers` (`auto`/`und`/`mul`).
+    public static var autoDetectTags: Set<String> { Locale.autoDetectIdentifiers }
 
     /// The prompt language for `locale`: its language code when the model
     /// supports it, else nil (auto-detect via `<|unklang|>`).
+    ///
+    /// - `auto`/`und`/`mul` (`Locale.autoDetect`) and nil select auto-detect.
+    /// - A locale outside the 14 supported languages (e.g. `ru-RU`) ALSO falls
+    ///   back to auto-detect rather than failing: the model then transcribes
+    ///   in whichever supported language it hears (it cannot output Russian).
+    ///   Check `isSupported(_:)` / `languages` to surface this to a user.
+    /// - `cmn` and `yue` (Cantonese) map to `zh`: the model has one Chinese
+    ///   token, trained on Mandarin; Cantonese speech comes out as written
+    ///   Chinese at best.
     public static func promptLanguage(for locale: Locale?) -> String? {
-        guard let locale else { return nil }
-        let id = locale.identifier
-        if autoDetectTags.contains(id.lowercased()) { return nil }
+        guard let locale, !locale.isAutoDetect else { return nil }
         guard let code = locale.language.languageCode?.identifier.lowercased() else { return nil }
-        let mapped = code == "cmn" || code == "yue" ? "zh" : code   // Mandarin tags
+        let mapped = code == "cmn" || code == "yue" ? "zh" : code
         return languages.contains(mapped) ? mapped : nil
     }
+
+    /// Whether `locale` selects one of the model's languages (or explicitly
+    /// asks for auto-detect). False means it silently falls back to auto.
+    public static func isSupported(_ locale: Locale) -> Bool {
+        locale.isAutoDetect || promptLanguage(for: locale) != nil
+    }
+
+    /// Warm-up buffer (resident models, tests): 0.5 s of deterministic
+    /// low-level white noise (uniform, peak 1e-4 = -80 dBFS). Digital silence
+    /// would return "" before the encoder (see `Cohere2Mel`'s no-signal guard);
+    /// this passes the guard, runs `encode_<smallest>` and the 6-step prompt
+    /// through `step_cohere2`, and decodes to nothing on both sizes.
+    public static let warmUpAudio: [Float] = {
+        var state: UInt32 = 0x9E37_79B9
+        return (0..<8_000).map { _ in
+            state = state &* 1_664_525 &+ 1_013_904_223   // LCG (Numerical Recipes)
+            return (Float(state >> 8) / Float(1 << 24) * 2 - 1) * 1e-4
+        }
+    }()
 
     /// Largest single-pass audio: the biggest encoder window (35 s on the
     /// standard asset = upstream's `max_audio_clip_s`).
@@ -279,10 +307,24 @@ public actor Cohere2Engine {
     }
 
     public func transcribe(audio: [Float], locale: Locale?) async throws -> Transcript {
+        if let locale, !Self.isSupported(locale) { warnUnsupported(locale) }
         let language = Self.promptLanguage(for: locale)
         return try await transcribeGate.withLock {
             try await self.transcribeLocked(audio: audio, language: language)
         }
+    }
+
+    private let logger = Logger(subsystem: "VoixfulEngine", category: "Cohere2")
+    private var warnedLocales: Set<String> = []
+
+    /// One log line per unsupported locale per engine: it silently falls back
+    /// to auto-detect, which a caller may not expect.
+    private func warnUnsupported(_ locale: Locale) {
+        guard warnedLocales.insert(locale.identifier).inserted else { return }
+        logger.notice("""
+            Cohere Transcribe 2 does not support locale \(locale.identifier, privacy: .public); \
+            falling back to language auto-detect
+            """)
     }
 
     private func transcribeLocked(audio: [Float], language: String?) async throws -> Transcript {

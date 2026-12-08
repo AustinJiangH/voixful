@@ -173,7 +173,8 @@ final class OverlapIntegrationTests: XCTestCase {
     func testCohere2OverlappingLocalesMatchSoloTranscripts() async throws {
         let url = try asset("VOIXFUL_COHERE2_MODEL")
         let engine = try await Cohere2Engine(modelURL: url, piecesURL: url)
-        _ = try await engine.transcribe(audio: [Float](repeating: 0, count: 8_000))  // warm
+        // warm (silence returns before the encoder; the warm-up noise does not)
+        _ = try await engine.transcribe(audio: Cohere2Engine.warmUpAudio)
         let locales = [Locale(identifier: "en-US"), Locale(identifier: "auto"), Locale(identifier: "de-DE")]
 
         var total = 0, bad = 0

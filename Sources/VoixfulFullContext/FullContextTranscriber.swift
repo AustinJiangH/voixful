@@ -55,12 +55,21 @@ public protocol FullContextEngine: Actor {
     /// callers transcribe longer audio by segmenting it into chunks of this
     /// size (see `LongForm`). It only bounds a single `transcribe` call.
     nonisolated var maxAudioSamples: Int { get }
+
+    /// The buffer a resident model's warm-up transcribes to pay first-pass
+    /// graph specialization (encode + decode) before the first real pass.
+    /// Default: 0.5 s of digital silence. An engine that short-circuits
+    /// silence (Cohere Transcribe 2 returns "" before encoding) overrides it
+    /// with audio that actually reaches its encoder and decoder.
+    static var warmUpAudio: [Float] { get }
 }
 
 extension FullContextEngine {
     public func transcribe(audio: [Float], locale: Locale?) async throws -> Transcript {
         try await transcribe(audio: audio)
     }
+
+    public static var warmUpAudio: [Float] { [Float](repeating: 0, count: 8_000) }
 }
 
 public actor FullContextTranscriber<Engine: FullContextEngine>: Transcribing {

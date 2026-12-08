@@ -151,7 +151,9 @@ let package = Package(
         // MARK: Core AI engine (all model runtimes) + tests
         .target(
             name: "VoixfulEngine",
-            dependencies: [],
+            // VoixfulSpeech is dependency-free; the engine uses it only for the
+            // shared conventions (`Locale.autoDetectIdentifiers`).
+            dependencies: ["VoixfulSpeech"],
             // The model registry catalog (data, not Swift) — bundled so apps
             // depending on the package read it via `Bundle.module` /
             // `ModelRegistry.bundled`. Copied verbatim so it stays human-editable.

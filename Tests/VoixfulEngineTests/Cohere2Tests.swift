@@ -6,6 +6,7 @@
 import XCTest
 @testable import VoixfulEngine
 import VoixfulFullContext
+import VoixfulNemotronStreaming
 import VoixfulSpeech
 
 final class Cohere2Tests: XCTestCase {
@@ -40,15 +41,55 @@ final class Cohere2Tests: XCTestCase {
         XCTAssertEqual(Cohere2Engine.languages.count, 14)
     }
 
-    func testAutoDetectIsTheSharedConvention() {
-        // The engine (no VoixfulSpeech dependency) keeps its own copy of the
-        // tag set; it must stay identical to the public `Locale.autoDetect`
-        // convention (and to Nemotron 3.5's).
+    func testAutoDetectIsTheSharedConvention() throws {
+        // One source of truth (`Locale.autoDetectIdentifiers`); both
+        // multilingual backends must actually accept `Locale.autoDetect` and
+        // its aliases as "detect".
         XCTAssertEqual(Cohere2Engine.autoDetectTags, Locale.autoDetectIdentifiers)
         XCTAssertEqual(Language.autoDetectTags, Locale.autoDetectIdentifiers)
         XCTAssertTrue(Locale.autoDetect.isAutoDetect)
-        XCTAssertNil(Cohere2Engine.promptLanguage(for: .autoDetect))
         XCTAssertFalse(Locale(identifier: "en-US").isAutoDetect)
+
+        for id in Locale.autoDetectIdentifiers.sorted() + ["AUTO"] {
+            let loc = Locale(identifier: id)
+            XCTAssertTrue(loc.isAutoDetect, id)
+            // Cohere 2: auto-detect prompt (<|unklang|>)
+            XCTAssertNil(Cohere2Engine.promptLanguage(for: loc), id)
+            XCTAssertTrue(Cohere2Engine.isSupported(loc), id)
+            // Nemotron: the transcriber resolves the locale's BCP-47 tag the
+            // same way its init does, and must not reject it.
+            let resolved = try XCTUnwrap(Language.resolve(bcp47: loc.identifier(.bcp47)), id)
+            XCTAssertTrue(resolved.autoDetect, id)
+            XCTAssertNoThrow(try NemotronStreamingTranscriber(
+                modelURL: URL(fileURLWithPath: "/dev/null"), locale: loc), id)
+        }
+        // ...while a language it does not know is still rejected by Nemotron
+        XCTAssertThrowsError(try NemotronStreamingTranscriber(
+            modelURL: URL(fileURLWithPath: "/dev/null"), locale: Locale(identifier: "xx-XX")))
+    }
+
+    func testUnsupportedLocaleFallsBackToAutoAndIsDiscoverable() {
+        // Cohere 2 does not fail on a language outside its 14: it auto-detects
+        // (documented), and `isSupported` lets a caller surface that.
+        for id in ["ru-RU", "tr", "hi-IN"] {
+            let loc = Locale(identifier: id)
+            XCTAssertNil(Cohere2Engine.promptLanguage(for: loc), id)
+            XCTAssertFalse(Cohere2Engine.isSupported(loc), id)
+        }
+        XCTAssertTrue(Cohere2Engine.isSupported(Locale(identifier: "de-DE")))
+        // Cantonese maps to the single Chinese token
+        XCTAssertEqual(Cohere2Engine.promptLanguage(for: Locale(identifier: "yue-HK")), "zh")
+        XCTAssertTrue(Cohere2Engine.isSupported(Locale(identifier: "yue-HK")))
+    }
+
+    func testWarmUpAudioReachesTheEncoder() throws {
+        // Resident warm-up must not be short-circuited by the no-signal guard
+        // the way digital silence is.
+        let audio = Cohere2Engine.warmUpAudio
+        XCTAssertEqual(audio.count, 8_000)
+        XCTAssertGreaterThan(audio.map(abs).max() ?? 0, 0)
+        XCTAssertLessThanOrEqual(audio.map(abs).max() ?? 1, 1e-4)
+        XCTAssertEqual(audio, Cohere2Engine.warmUpAudio)   // deterministic
     }
 
     func testDetectedByStepEntrypoint() {
