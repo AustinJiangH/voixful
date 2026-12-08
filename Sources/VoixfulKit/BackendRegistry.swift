@@ -37,15 +37,20 @@ public struct BatchContext: Sendable {
     public let fns: ModelBackend.AssetFunctions
     public let chunkSizeMS: Int
     public let bullets: Bool
+    /// Ask for per-word `audioTimeRange` runs where the backend can time words
+    /// (cohere2 with an asset that has the alignment heads). Costs a head pass.
+    public let wordTimestamps: Bool
 
     public init(modelURL: URL, piecesURL: URL, locale: Locale,
-                fns: ModelBackend.AssetFunctions, chunkSizeMS: Int, bullets: Bool) {
+                fns: ModelBackend.AssetFunctions, chunkSizeMS: Int, bullets: Bool,
+                wordTimestamps: Bool = false) {
         self.modelURL = modelURL
         self.piecesURL = piecesURL
         self.locale = locale
         self.fns = fns
         self.chunkSizeMS = chunkSizeMS
         self.bullets = bullets
+        self.wordTimestamps = wordTimestamps
     }
 }
 
@@ -180,7 +185,8 @@ public enum BackendRegistry {
             return fullContext(
                 Cohere2Engine.self,
                 batch: { ctx in Cohere2Transcriber(
-                    modelURL: ctx.modelURL, piecesURL: ctx.piecesURL, locale: ctx.locale) })
+                    modelURL: ctx.modelURL, piecesURL: ctx.piecesURL, locale: ctx.locale,
+                    attributeOptions: ctx.wordTimestamps ? [.audioTimeRange] : []) })
         }
     }
 
