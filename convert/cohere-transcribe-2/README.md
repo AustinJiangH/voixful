@@ -208,8 +208,13 @@ if faint, speech; not a guard case).
 
 `--language <locale>` / a `Locale` picks the prompt's language token;
 `--language auto` (`und`, `mul`; `Locale.autoDetect` in Swift) sends
-`<|unklang|>` and the model detects the language — and may switch languages
-within the utterance. Nothing on the Voixful side pins one language: the prompt
+`<|unklang|>` and the model detects the language — separately in every pass
+(each ~30 s long-form chunk, each live refresh). **Limit: a language switch
+inside one pass can lose a whole sentence** (upstream does the same; below); it
+works best when each language runs for a while. A locale outside the 14 (e.g.
+`ru-RU`) falls back to auto-detect rather than failing
+(`Cohere2Engine.isSupported(_:)`, plus one log line per engine and locale);
+`yue` and `cmn` map to `zh` (one Chinese token, trained on Mandarin). Nothing on the Voixful side pins one language: the prompt
 is just the one token, every long-form chunk and every live refresh is a separate
 pass that detects on its own, the detokenizer does no language-specific
 normalization, and chunks are rejoined with a space except between two
@@ -246,10 +251,21 @@ What we see:
   transcribes only one of the two sentences — in auto *and* explicit, on both
   sizes and in upstream transformers (e.g. en→de: only the German sentence;
   ja→en: only the Japanese), and 2.0 in auto rewrote a French sentence partly in
-  Spanish before a Spanish one. Long audio is better: 35 s chunks are decoded
-  independently, so a 75 s en→de→fr recording came out fully correct in auto on
-  both sizes, through the CLI and through the live transcriber (head commits
-  every ~24 s; partials switch language as the utterance grows).
+  Spanish before a Spanish one. Long audio is better when each pass holds one
+  language: chunks are decoded independently, so a 75 s en→de→fr recording came
+  out fully correct in auto on both sizes, through the CLI and through the live
+  transcriber (head commits every ~24 s; partials switch language as the
+  utterance grows). It is not when languages change faster than the passes: an
+  81 s en→de→ja→fr→zh recording (10/10/10/24/25 s, FLEURS) in auto lost the
+  English and Japanese sentences on both sizes in batch — the first ~31 s chunk
+  holds en+de+ja and the model kept only the German; upstream transformers on
+  the same 31 s gives the identical German-only output on both sizes, while each
+  language alone transcribes correctly. French and Chinese, one per chunk, were
+  right. Live (5× real time) lost the English (its pass also held German) and
+  the first half of the French: the ~24 s head commit happened to fall inside
+  the French sentence, so its first half shared a committed pass with the
+  Japanese and was dropped. The drops follow which languages share a pass, not
+  the chunk/commit boundaries themselves.
 - **Default:** explicit (the locale; the CLI default stays `en-US`). It is never
   worse when the language is known and much better on short audio — the live
   path's early partials and short dictations. Use auto for unknown or changing

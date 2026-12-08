@@ -3,9 +3,11 @@
 // Every transcriber takes a `Locale`. A concrete locale (`de-DE`, `ja-JP`, …)
 // tells a backend that can be prompted with a language (Nemotron 3.5,
 // Cohere Transcribe 2) which one to expect. `Locale.autoDetect` asks it to
-// detect the language itself instead — on Cohere Transcribe 2 that also lets
-// the model switch languages within one utterance (code-switching). Backends
-// without language prompting ignore the locale.
+// detect the language itself instead. Cohere Transcribe 2 detects per pass
+// (~30 s long-form chunk / live refresh) and can follow a language change, but
+// a switch inside one pass can lose a sentence (upstream behaves the same) — it
+// works best when each language runs for a while. Backends without language
+// prompting ignore the locale.
 //
 // This names the convention the CLI already uses (`--language auto`):
 // `Locale(identifier: "auto")`, with the BCP-47 "undetermined" / "multiple"

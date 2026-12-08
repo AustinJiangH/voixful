@@ -54,8 +54,9 @@ struct Transcribe: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: ArgumentHelp(
         "BCP-47 locale, e.g. en-US, de-DE, ja-JP; or `auto` to detect the language.",
         discussion: "Multilingual backends prompted with a language (nemotron 3.5, cohere2) "
-            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it, and lets "
-            + "cohere2 switch languages mid-utterance. Other backends ignore it."))
+            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it (cohere2: "
+            + "per ~30 s pass — a language switch inside one pass can lose a sentence). A locale "
+            + "cohere2 does not support falls back to auto. Other backends ignore it."))
     var language: String = "en-US"
 
     @Option(help: "Nemotron streaming chunk size in ms (80, 160, 320, 560, 1120).")
@@ -194,8 +195,9 @@ struct Mic: AsyncParsableCommand {
     @Option(name: .shortAndLong, help: ArgumentHelp(
         "BCP-47 locale, e.g. en-US, de-DE, ja-JP; or `auto` to detect the language.",
         discussion: "Multilingual backends prompted with a language (nemotron 3.5, cohere2) "
-            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it, and lets "
-            + "cohere2 switch languages mid-utterance. Other backends ignore it."))
+            + "transcribe in that language; `auto` (also `und`/`mul`) lets them detect it (cohere2: "
+            + "per ~30 s pass — a language switch inside one pass can lose a sentence). A locale "
+            + "cohere2 does not support falls back to auto. Other backends ignore it."))
     var language: String = "en-US"
 
     @Option(help: "Streaming chunk size in ms (80, 160, 320, 560, 1120).")
