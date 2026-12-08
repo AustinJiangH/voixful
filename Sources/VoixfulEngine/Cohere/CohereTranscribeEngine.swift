@@ -177,7 +177,7 @@ public actor CohereTranscribeEngine {
         names.append(encodeWindows.first?.name ?? "encode")
         for name in names where loaded[name] == nil && pending[name] == nil {
             let model = modelFor(name)
-            pending[name] = Task.detached(priority: .utility) {
+            pending[name] = Task.detached(priority: .userInitiated) {  // on the path to the next pass (utility is I/O-throttled in a background host)
                 (try? model.loadFunction(named: name)) ?? nil
             }
         }
