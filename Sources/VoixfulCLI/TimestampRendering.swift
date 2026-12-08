@@ -41,10 +41,12 @@ enum TimestampRendering {
     }
 
     /// Group timed runs into subtitle cues: a new cue after sentence-final
-    /// punctuation, a pause >= 1 s, 42+ characters or 6+ seconds. A cue's text
+    /// punctuation, after clause punctuation once the cue is half full, at a
+    /// pause >= 1 s, or before it would pass `maxChars` (two 42-character
+    /// lines) or `maxSeconds`. A cue's text
     /// runs from its first word up to the next cue's first word, so untimed
     /// punctuation between words is kept.
-    static func cues(_ text: AttributedString, maxChars: Int = 42, maxSeconds: Double = 6) -> [Cue] {
+    static func cues(_ text: AttributedString, maxChars: Int = 84, maxSeconds: Double = 7) -> [Cue] {
         let timed = runs(text)
         guard !timed.isEmpty else { return [] }
         var groups: [[Int]] = [[]]
@@ -52,8 +54,13 @@ enum TimestampRendering {
             if let last = groups[groups.count - 1].last {
                 let first = groups[groups.count - 1][0]
                 let chars = String(text[timed[first].range.lowerBound..<timed[i].range.upperBound].characters).count
-                let sentenceEnd = timed[last].run.text.last.map { ".?!。？！…".contains($0) } ?? false
-                if sentenceEnd || timed[i].run.start - timed[last].run.end >= 1.0
+                let tail = String(text[timed[last].range.upperBound..<timed[i].range.lowerBound].characters)
+                let lastChar = (timed[last].run.text + tail).trimmingCharacters(in: .whitespaces).last
+                let sentenceEnd = lastChar.map { ".?!。？！…".contains($0) } ?? false
+                let clauseEnd = lastChar.map { ",;:，、；：".contains($0) } ?? false
+                let before = String(text[timed[first].range.lowerBound..<timed[last].range.upperBound].characters).count
+                if sentenceEnd || (clauseEnd && before * 2 >= maxChars)
+                    || timed[i].run.start - timed[last].run.end >= 1.0
                     || chars > maxChars || timed[i].run.end - timed[first].run.start > maxSeconds {
                     groups.append([])
                 }

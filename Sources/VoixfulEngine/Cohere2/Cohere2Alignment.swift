@@ -39,6 +39,7 @@ struct Cohere2Aligner: Sendable {
 
     let config: Config
     let tokenizer: Cohere2AlignmentTokenizer
+    private static let trace = ProcessInfo.processInfo.environment["COHERE2_TRACE"] != nil
 
     init(config: Config, tokenizer: Cohere2AlignmentTokenizer) {
         self.config = config
@@ -384,6 +385,7 @@ struct Cohere2Aligner: Sendable {
     /// generated token, `encFrames`/`melFrames` the valid frames.
     func segments(text: String, pieces: [String], language: String?, heads: HeadOutputs,
                   encFrames: Int, melFrames: Int) -> [Transcript.Segment] {
+        let t0 = CFAbsoluteTimeGetCurrent()
         let words = words(text: text, pieces: pieces, language: language)
         let classes = Set(words.flatMap(\.labels) + [config.blankId])
         guard classes.count > 1 else { return [] }
@@ -391,6 +393,11 @@ struct Cohere2Aligner: Sendable {
         let boundary = heads.boundary.map { Self.boundaryLogits($0, melFrames: melFrames) }
         let timed = align(words: words, frames: encFrames, melFrames: melFrames,
                           logProb: { t, c in table[c]![t] }, boundary: boundary)
+        if Self.trace {
+            let line = String(format: "[cohere2/align] %d words, %d labels, %d frames: %.2f ms\n",
+                              words.count, classes.count, encFrames, (CFAbsoluteTimeGetCurrent() - t0) * 1000)
+            FileHandle.standardError.write(Data(line.utf8))
+        }
         return timed.map { Transcript.Segment(text: $0.text, startTime: $0.start, endTime: $0.end) }
     }
 
