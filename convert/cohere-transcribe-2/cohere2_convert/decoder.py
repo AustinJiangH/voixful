@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="nano", help="nano | 2.0 (or a HF repo id)")
     ap.add_argument("--output", required=True, help=".../<asset>.aimodel/decoder.aimodel")
     ap.add_argument("--unroll", default="8", help="comma list of K for decode_k<K>")
+    ap.add_argument("--dtype", choices=["float16", "float32"], default="float16",
+                    help="decoder weights + activations (the K/V caches are fp16 either way)")
     ap.add_argument("--windows", default=",".join(map(str, DEFAULT_WINDOWS)),
                     help="the MAIN asset's windows (fixes the cross K/V length)")
     args = ap.parse_args(argv)
@@ -65,18 +67,22 @@ def main(argv: list[str] | None = None) -> int:
     print(f"norm pre-scales calibrated ({time.time() - t0:.0f}s)")
 
     # fp16 weights + activations (the pre-scales keep RMSNorm inside fp16 range;
-    # the composite rms_norm accumulates in fp32).
-    half = copy.deepcopy(model).half()
-    for (_, src), (_, dst) in zip(model.named_modules(), half.named_modules()):
-        if hasattr(src, PRESCALE_ATTR):
-            setattr(dst, PRESCALE_ATTR, getattr(src, PRESCALE_ATTR))
+    # the composite rms_norm accumulates in fp32), or fp32 for both.
+    if args.dtype == "float16":
+        dec_model = copy.deepcopy(model).half()
+        for (_, src), (_, dst) in zip(model.named_modules(), dec_model.named_modules()):
+            if hasattr(src, PRESCALE_ATTR):
+                setattr(dst, PRESCALE_ATTR, getattr(src, PRESCALE_ATTR))
+    else:
+        dec_model = model
 
     import coreai_torch
 
     converter = coreai_torch.TorchConverter()
     for k in unrolls:
         t0 = time.time()
-        add_fast_decode(converter, Cohere2FastDecodeForCoreAI(half, t_max, k).eval().half(), f"decode_k{k}")
+        wrapper = Cohere2FastDecodeForCoreAI(dec_model, t_max, k).eval()
+        add_fast_decode(converter, wrapper.half() if args.dtype == "float16" else wrapper, f"decode_k{k}")
         print(f"staged decode_k{k} {time.time() - t0:.0f}s")
     t0 = time.time()
     program = converter.to_coreai()
@@ -87,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     (out / "decoder.json").write_text(json.dumps({
         "format": 1,
         "unroll": unrolls,
-        "dtype": "float16",
+        "dtype": args.dtype,
         "t_max": t_max,
         "ops": "composite (rms_norm, scaled_dot_product_attention)",
     }, indent=1))

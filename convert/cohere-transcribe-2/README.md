@@ -40,6 +40,17 @@ step_cohere2(tok [1] i32, pos [1] i32, enc_len [1] i32, cross_k, cross_v)
     -> token [1] i32                                     # greedy argmax in-graph
 ```
 
+Optional companion, `decoder.aimodel/` inside the asset directory (written by
+`python -m cohere2_convert.decoder`, see [Fast decoder](#fast-decoder-decoderaimodel)):
+
+```
+decode_k8(toks [8] i32, nforced [1] i32, pos [1] i32, enc_len [1] i32,
+          cross_k, cross_v [L, 8, 438, 128] f16,
+          k_cache, v_cache [L, 4, 512, 128] f16)          # plain inputs, read-only
+    -> tokens [8] i32,                                   # argmax after each of the 8 steps
+       new_k, new_v [L, 4, 8, 128] f16                   # this dispatch's cache rows (host copies them in at pos)
+```
+
 `step_cohere2` is the detection key (`ModelBackend.classify` checks it before the
 03-2026 Cohere `decode_*` rule). Bundled inside the asset dir: `cohere2.json`
 (geometry, window table, prompt / mode / language token ids), `tokens.json`
@@ -97,6 +108,61 @@ Options: `--windows 800,1600,3500`, `--quantize none|palette4|palette6|palette8`
 (decoder incl. its cross-attention K/V projections), `--check-wav` (default: the
 calibration clips), `--no-export`. The converter refuses to overwrite an existing
 output (a stale `coreai-cache` specialization would decode garbage).
+
+## Fast decoder (`decoder.aimodel`)
+
+```sh
+python -m cohere2_convert.decoder --model nano \
+    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8-dec16.aimodel/decoder.aimodel
+python -m cohere2_convert.decoder --model 2.0 \
+    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-palette8-dec16.aimodel/decoder.aimodel
+```
+
+(`--unroll 4,8` for several K, `--dtype float32`.) The `-dec16` assets are the
+shipped `palette8` assets plus this subdirectory. Their encoder functions are
+byte-identical, so nothing is re-palettized. Sizes: Nano decoder 145 MB (asset
+573 MB), 2.0 decoder 257 MB (asset 2.3 GB). `Cohere2Engine` uses the companion
+when `decoder.aimodel/decoder.json` exists and falls back to `step_cohere2`
+otherwise; `VOIXFUL_COHERE2_COMPANION=0` forces the fallback.
+
+Why it exists: `step_cohere2` costs 5 ms per token on an idle GPU and 18–28 ms
+while another process (video rendering, MLX) uses the GPU. There are two
+reasons for this.
+
+- **Nothing runs on the ANE.** With `preferredComputeUnitKind: .neuralEngine`
+  both encoder and decoder execute as Metal work through the MPSGraph delegate.
+  The Instruments `Core AI` template records zero ANE intervals and the same
+  GPU command buffers as `.gpu`. So "ANE" and "GPU" are the same placement
+  here, and the 5.2 ms/step in the table below was an uncontended GPU.
+- **Per-op CPU encoding dominates, and every dispatch waits in the GPU queue.**
+  A step is ~760 primitive ops. The Time Profiler shows the CPU encoding them
+  one by one (`GPURegionRuntime::encodeOp`, buffer allocation). The GPU work
+  per token is only ~1.5–2 ms. Under contention each of the step's ~2.6
+  command buffers per token also queues behind the other process's work. In
+  one trace, 4.4 ms of GPU time per token took 34 ms of wall time.
+
+What the companion does, all measured on Nano on GPU, uncontended, ms per token:
+
+| decoder graph | ms/token |
+|---|---|
+| `step_cohere2` (palette8, states) | 5.2–7 |
+| same step, fp16 weights (`decode_k1` primitive ops) | 6–7.5 |
+| 8 steps per dispatch, functional K/V (`decode_k8`, primitive ops, fp32) | 3.0–4.4 |
+| + Core AI composite `rms_norm` / `scaled_dot_product_attention` (fp32) | 2.4–3.0 |
+| + fp16 weights and activations (**shipped**) | **2.2–2.3** |
+| K = 4 / 16 instead of 8 | 2.5–3.3 / 2.9–3.5 (no better; K = 8 also bounds the overrun past EOS to ≤ 7 tokens) |
+| hand-grouped GQA matmuls + `F.rms_norm` (no composites) | 5.3 (rejected: more kernels) |
+| chained async `encode` of `step_cohere2` (no host sync per step) | 3.3–3.7 (not adopted: needs on-device state writes) |
+
+For reference, mlx-audio 0.6.10 runs the same model in bf16 at 1.7 ms/token
+(8-bit: 1.2–1.4). The remaining gap is Core AI's per-op CPU encoding: ~400
+real kernels per step against MLX's fused attention / norm kernels.
+
+Parity on the 29 clips (vs upstream fp32, explicit language, clean mode):
+Nano **28/29** token-exact (shipped palette8 decoder: 25/29), mean WER vs
+upstream 0.17 % (0.23 %). 2.0 **27/29** (shipped: 29/29), 0.17 % (0). The two
+2.0 diffs are a dropped Japanese comma and "p.n.e." → "p.n. erą". An fp32
+build of the companion gives the same 27/29, so fp16 is not the cause.
 
 ## Parity
 
