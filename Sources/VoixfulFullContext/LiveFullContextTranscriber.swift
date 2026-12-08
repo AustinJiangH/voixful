@@ -206,7 +206,7 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
                 do {
                     // LongForm keeps the head safe even if it ever exceeds the
                     // window; on a transcribe error we must NOT drop the samples.
-                    let text = try await LongForm.transcribe(audio: head, with: engine)
+                    let text = try await LongForm.transcribe(audio: head, with: engine, locale: locale)
                     self.commitHead(text: text, samples: splitAt)
                 } catch {
                     self.commitFailed()
@@ -222,12 +222,11 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
         refreshInFlight = true
         let snapshot = utterance
         let prefix = committedText
+        let locale = self.locale
         refreshTask = Task { [continuation] in
-            let transcript = try? await engine.transcribe(audio: snapshot)
+            let transcript = try? await engine.transcribe(audio: snapshot, locale: locale)
             if gen == self.refreshGeneration, let transcript {
-                let joined = prefix.isEmpty
-                    ? transcript.text
-                    : prefix + " " + transcript.text
+                let joined = LongForm.join(prefix, transcript.text)
                 continuation.yield(TranscriptionResult(
                     text: AttributedString(joined),
                     range: CMTimeRange(
@@ -254,10 +253,7 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
         // "[ preparing… ]" banner in a commit-dominated session (large models /
         // long dictation, where plain refreshes may never land between commits).
         producedFirstResult = true
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty {
-            committedText = committedText.isEmpty ? t : committedText + " " + t
-        }
+        committedText = LongForm.join(committedText, text)
         utterance.removeFirst(min(samples, utterance.count))
         samplesAtLastRefresh = 0
         commitInFlight = false
@@ -306,11 +302,8 @@ public actor LiveFullContextTranscriber<Engine: FullContextEngine>: Transcribing
             }
             // Segment defensively: the tail is normally below the window after
             // commits, but a final burst with no pause could push it over.
-            let tail = try await LongForm.transcribe(audio: utterance, with: engine)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let full = committedText.isEmpty
-                ? tail
-                : (tail.isEmpty ? committedText : committedText + " " + tail)
+            let tail = try await LongForm.transcribe(audio: utterance, with: engine, locale: locale)
+            let full = LongForm.join(committedText, tail)
             let duration = Double(utterance.count) / 16_000.0
             continuation.yield(TranscriptionResult(
                 text: AttributedString(full),

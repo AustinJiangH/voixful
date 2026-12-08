@@ -25,6 +25,7 @@ let package = Package(
         .library(name: "VoixfulWhisper", targets: ["VoixfulWhisper"]),
         .library(name: "VoixfulQwen3ASR", targets: ["VoixfulQwen3ASR"]),
         .library(name: "VoixfulGraniteSpeech5", targets: ["VoixfulGraniteSpeech5"]),
+        .library(name: "VoixfulCohereTranscribe2", targets: ["VoixfulCohereTranscribe2"]),
         // Shared full-context (batch) transcriber lifecycle (Parakeet + Cohere).
         .library(name: "VoixfulFullContext", targets: ["VoixfulFullContext"]),
         // Umbrella: imports every backend; holds the BackendRegistry table + the
@@ -97,6 +98,10 @@ let package = Package(
             name: "VoixfulGraniteSpeech5",
             dependencies: ["VoixfulSpeech", "VoixfulEngine", "VoixfulFullContext"]
         ),
+        .target(
+            name: "VoixfulCohereTranscribe2",
+            dependencies: ["VoixfulSpeech", "VoixfulEngine", "VoixfulFullContext"]
+        ),
 
         // MARK: Umbrella — every backend + the registry table + ResidentModel.load
         .target(
@@ -114,6 +119,7 @@ let package = Package(
                 "VoixfulWhisper",
                 "VoixfulQwen3ASR",
                 "VoixfulGraniteSpeech5",
+                "VoixfulCohereTranscribe2",
             ]
         ),
 
@@ -162,7 +168,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VoixfulEngineTests",
-            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulParakeetTDT", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulSpeech", "VoixfulKit"]
+            dependencies: ["VoixfulEngine", "VoixfulFullContext", "VoixfulParakeetTDT", "VoixfulNemotronStreaming", "VoixfulGraniteNAR", "VoixfulWhisper", "VoixfulCohereTranscribe2", "VoixfulSpeech", "VoixfulKit"]
         ),
     ]
 )

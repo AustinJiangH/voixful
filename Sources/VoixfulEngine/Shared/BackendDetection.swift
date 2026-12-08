@@ -5,6 +5,9 @@
 // a runnable model (that would share a cached instance with the engine and
 // corrupt the streaming encoder's state setup):
 //
+//   - Cohere Transcribe 2 (attention encoder-decoder, `cohere_asr_v2`): has a
+//     `step_cohere2` function. Checked before the Cohere (03-2026) `decode_*`
+//     rule so that one can never shadow it.
 //   - Granite Speech 5 (SALM): has a `step_granite5` function (autoregressive
 //     Granite LLM decode, IBM). Distinct from `step_asr`/`step_qwen3`, and it
 //     ships no `edit_`/`ctc_`/`decode_` functions, so no other rule claims it.
@@ -25,7 +28,7 @@ import CoreAI
 import Foundation
 
 public enum ModelBackend: String, Sendable, CaseIterable {
-    case nemotron, parakeet, cohere, granite, canary, whisper, qwen3, turboctc, granite5
+    case nemotron, parakeet, cohere, granite, canary, whisper, qwen3, turboctc, granite5, cohere2
 
     /// Longest audio the backend's standard converted asset transcribes in ONE
     /// pass — the SMALLER of its fixed encoder window and any downstream decoder
@@ -43,6 +46,9 @@ public enum ModelBackend: String, Sendable, CaseIterable {
     ///   • granite5 — 36 s (largest 1800-frame encoder window; granite5.json
     ///                carries the exact table — the 360-token decode cap holds
     ///                a dense 36 s transcript)
+    ///   • cohere2  — 35 s (largest 3500-frame mel window = upstream's
+    ///                `max_audio_clip_s`; cohere2.json carries the table — the
+    ///                512-position decoder holds a dense 35 s transcript)
     ///   • whisper  — 30 s (Whisper's fixed 30 s encoder window; audio is always
     ///                padded/truncated to it)
     ///   • nemotron — nil  (cache-aware streaming; no window, unbounded)
@@ -62,6 +68,7 @@ public enum ModelBackend: String, Sendable, CaseIterable {
         case .qwen3:    return 30
         case .whisper:  return 30
         case .granite5: return 36
+        case .cohere2:  return 35
         }
     }
 }
@@ -93,6 +100,12 @@ extension ModelBackend {
     /// decoders (decode_x4/decode_step_fused); `decode_step` is the legacy
     /// stateless program, exported only under `--legacy-decoders`.
     public static func classify(_ fns: AssetFunctions) -> ModelBackend {
+        // Cohere Transcribe 2 AED: its decoder step. Exact-name match on a name
+        // no other backend uses; claimed first so the Cohere (03-2026) `decode_*`
+        // rule and the stateless-`encode_<F>` Parakeet fallback never see it.
+        if fns.names.contains("step_cohere2") {
+            return .cohere2
+        }
         // Granite Speech 5 SALM (IBM): AR Granite step function. Exact-name match
         // on a name no other backend uses; its other functions (encode_<F>,
         // embed_<N>, prefill_g5_<L>) carry no `edit_`/`ctc_`/`decode_` prefix and
