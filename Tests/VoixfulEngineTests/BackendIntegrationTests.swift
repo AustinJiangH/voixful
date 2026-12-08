@@ -204,6 +204,33 @@ final class BackendIntegrationTests: XCTestCase {
             let silent = try await engine.transcribe(
                 audio: [Float](repeating: 0, count: 80_000), locale: Locale(identifier: "en-US")).text
             XCTAssertEqual(silent, "", "\(file): digital silence")
+            // Near-silence with a lone transient: per-feature normalization
+            // blows these 1-4 frames up to +-20 sigma against a flat floor and
+            // Nano hallucinated a sentence on each; upstream returns nothing.
+            let en = Locale(identifier: "en-US")
+            let lsb: Float = 1.0 / 32_768
+            for (label, sample, value) in [("1-LSB click mid-clip", 40_000, lsb), ("1-LSB click at 0", 0, lsb),
+                                           ("-60 dBFS click", 40_000, 1e-3)] {
+                var x = [Float](repeating: 0, count: 80_000)
+                x[sample] = value
+                for loc in [en, Locale.autoDetect] {
+                    let t = try await engine.transcribe(audio: x, locale: loc).text
+                    XCTAssertEqual(t, "", "\(file): \(label) [\(loc.identifier)]")
+                }
+            }
+            let dc = try await engine.transcribe(audio: [Float](repeating: lsb, count: 80_000), locale: en).text
+            XCTAssertEqual(dc, "", "\(file): 1-LSB DC offset")
+            // ...while very quiet real speech still transcribes: the fixture
+            // scaled to an 8e-6 peak (well below one 16-bit LSB).
+            let peak = audio.map(abs).max() ?? 1
+            let quiet = try await engine.transcribe(audio: audio.map { $0 / peak * 8e-6 }, locale: en).text
+            XCTAssertTrue(quiet.contains("lazy dog") && quiet.contains("speech recognition"),
+                          "\(file): quiet speech (peak 8e-6): \(quiet)")
+            // ...and so does one second of speech padded with digital zeros.
+            var padded = [Float](repeating: 0, count: 80_000)
+            padded.replaceSubrange(40_000..<56_000, with: audio[9_600..<25_600])
+            let word = try await engine.transcribe(audio: padded, locale: en).text
+            XCTAssertTrue(word.lowercased().contains("fox"), "\(file): speech in digital zeros: \(word)")
             ran += 1
         }
         if ran == 0 { throw XCTSkip("no Cohere Transcribe 2 asset present") }

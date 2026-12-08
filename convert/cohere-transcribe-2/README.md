@@ -177,9 +177,30 @@ Warm whole-process wall for the fixture: Nano 0.51 s, 2.0 1.13 s (function loads
 **End to end** (CLI): 68 s English and 61 s German clips transcribe in three
 long-form chunks; 0.3 s / 0.6 s clips give "The quick." / "The quick brown";
 pure digital silence, 5 s of faint noise and a sub-frame clip give an empty
-transcript. Digital silence needed an engine guard: on exact zeros the port's
-features are exactly 0 (upstream's float32 statistics leave a constant −0.276),
-and Nano then hallucinated a sentence with an explicit language.
+transcript.
+
+**No-signal guard.** The per-feature normalization rescales every mel bin to
+unit variance, so it is scale-free: on digital silence with a lone transient
+the 1–4 frames that carry it become ±20σ outliers against a perfectly flat
+floor (on exact zeros, the only "signal" is rounding residue). Those features
+are out of distribution and the output is arbitrary — upstream's float32
+statistics leave a residue (a constant −0.276 on exact zeros) that it answers
+with nothing, while this port's double-precision statistics made Nano
+hallucinate a sentence on: exact zeros, one 1-LSB sample (mid-clip or at 0),
+two 1-LSB clicks, a 1-LSB DC offset, a −60 dBFS (1e-3) single-sample click, and
+a sub-LSB (1e-5) steady 440 Hz tone. Feeding the port's features into upstream's
+fp32 model reproduces the hallucinations and the processor's features don't, so
+the cause is the front end, not palettization. Upstream (dither 0) returns
+nothing on every one of them. Energy is the wrong quantity to guard on — the
+1-LSB click carries more than the fixture scaled to an 8e-6 peak, which still
+transcribes, and Nano's output was non-monotonic in click level (1e-4 and 1e-2
+were empty, 3e-5 and 1e-3 hallucinated). The engine instead counts *active
+frames* — frames whose normalized features exceed 1σ in some bin — and returns
+nothing below 6 (60 ms). Measured on 5 s clips: all inputs above have 0–4;
+0.1 s of the fixture in digital zeros at an 8e-6 peak has 8, real recordings
+hundreds. Remaining difference: 0.3 s of the fixture at an 8e-6 peak gives
+"I'm sorry." with `en` where upstream gives nothing (21 active frames — real,
+if faint, speech; not a guard case).
 
 ## Language selection, auto-detection and code-switching
 
