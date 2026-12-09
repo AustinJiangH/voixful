@@ -121,7 +121,7 @@ python -m cohere2_convert.decoder --model 2.0 \
 (`--unroll 4,8` for several K, `--dtype float32`.) The `-dec16` assets are the
 shipped `palette8` assets plus this subdirectory. Their encoder functions are
 byte-identical, so nothing is re-palettized. Sizes: Nano decoder 145 MB (asset
-573 MB), 2.0 decoder 257 MB (asset 2.3 GB). `Cohere2Engine` uses the companion
+573 MB), 2.0 decoder 257 MB (asset 2.2 GB). `Cohere2Engine` uses the companion
 when `decoder.aimodel/decoder.json` exists and falls back to `step_cohere2`
 otherwise; `VOIXFUL_COHERE2_COMPANION=0` forces the fallback.
 
