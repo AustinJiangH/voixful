@@ -29,8 +29,10 @@ from pathlib import Path
 import torch
 
 from .convert import DEFAULT_MODE, calibration_clips, lang_of
-from .export import add_fast_decode
-from .models import PRESCALE_ATTR, Cohere2FastDecodeForCoreAI, calibrate_norm_scales, enc_frames
+from .export import add_fast_decode, add_prefill
+from .models import (PRESCALE_ATTR, Cohere2FastDecodeForCoreAI, Cohere2FusedDecodeForCoreAI,
+                     Cohere2PrefillDecodeForCoreAI,
+                     calibrate_norm_scales, enc_frames)
 from .pipeline import TorchPipeline
 from .reference import load_model, load_wav, mel_filters, prompt_ids
 
@@ -44,6 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--unroll", default="8", help="comma list of K for decode_k<K>")
     ap.add_argument("--dtype", choices=["float16", "float32"], default="float16",
                     help="decoder weights + activations (the K/V caches are fp16 either way)")
+    ap.add_argument("--graph", choices=["fused", "composite"], default="fused",
+                    help="fused: + fused q/k/v, gate/up and q/k-norm weights (Cohere2FusedDecodeForCoreAI); "
+                         "composite: the 0.5.1 graph (Cohere2FastDecodeForCoreAI)")
+    ap.add_argument("--prefill", default="6",
+                    help="prompt length P for prefill_p<P>k<K> (the prompt in one parallel pass + K steps, "
+                         "K = the largest --unroll; fused graph only); 0 = none")
     ap.add_argument("--windows", default=",".join(map(str, DEFAULT_WINDOWS)),
                     help="the MAIN asset's windows (fixes the cross K/V length)")
     args = ap.parse_args(argv)
@@ -81,9 +89,17 @@ def main(argv: list[str] | None = None) -> int:
     converter = coreai_torch.TorchConverter()
     for k in unrolls:
         t0 = time.time()
-        wrapper = Cohere2FastDecodeForCoreAI(dec_model, t_max, k).eval()
+        cls = Cohere2FusedDecodeForCoreAI if args.graph == "fused" else Cohere2FastDecodeForCoreAI
+        wrapper = cls(dec_model, t_max, k).eval()
         add_fast_decode(converter, wrapper.half() if args.dtype == "float16" else wrapper, f"decode_k{k}")
         print(f"staged decode_k{k} {time.time() - t0:.0f}s")
+    prefill = int(args.prefill) if args.graph == "fused" else 0
+    if prefill:
+        t0 = time.time()
+        k = unrolls[-1]
+        wrapper = Cohere2PrefillDecodeForCoreAI(dec_model, t_max, k, prefill).eval()
+        add_prefill(converter, wrapper.half() if args.dtype == "float16" else wrapper, f"prefill_p{prefill}k{k}")
+        print(f"staged prefill_p{prefill}k{k} {time.time() - t0:.0f}s")
     t0 = time.time()
     program = converter.to_coreai()
     if hasattr(program, "optimize"):
@@ -96,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         "dtype": args.dtype,
         "t_max": t_max,
         "ops": "composite (rms_norm, scaled_dot_product_attention)",
+        "graph": args.graph,
+        "prefill": [prefill, unrolls[-1]] if prefill else None,
     }, indent=1))
     print(f"to_coreai + save {time.time() - t0:.0f}s; wrote {out}")
     return 0

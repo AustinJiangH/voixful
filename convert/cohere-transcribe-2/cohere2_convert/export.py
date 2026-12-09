@@ -67,3 +67,26 @@ def add_fast_decode(converter, wrapper: Cohere2FastDecodeForCoreAI, entrypoint_n
                             composite_attrs=["scale", "is_causal", "window_size"]),
         ],
         input_names=DECODE_INPUTS, output_names=DECODE_OUTPUTS, entrypoint_name=entrypoint_name)
+
+
+PREFILL_INPUTS = ["toks", "enc_len", "cross_k", "cross_v"]
+
+
+def add_prefill(converter, wrapper, entrypoint_name: str) -> None:
+    """Stage `prefill_p<P>k<K>` (Cohere2PrefillDecodeForCoreAI), composite ops kept."""
+    from coreai_torch.composite_ops import SDPA, RMSNormImpl
+    from coreai_torch.externalize import ExternalizeSpec
+
+    cross = (wrapper.n_layers, wrapper.n_heads, wrapper.t_max, wrapper.hd)
+    args = (torch.zeros(wrapper.p, dtype=torch.int32), torch.tensor([wrapper.t_max], dtype=torch.int32),
+            torch.zeros(cross, dtype=KV_CACHE_DTYPE), torch.zeros(cross, dtype=KV_CACHE_DTYPE))
+    converter.add_pytorch_module(
+        wrapper,
+        export_fn=lambda m: _decomp(torch.export.export(m, args=args)),
+        externalize_modules=[
+            ExternalizeSpec(target_class=RMSNormImpl, composite_op_name="rms_norm",
+                            composite_attrs=["axes", "eps"]),
+            ExternalizeSpec(target_class=SDPA, composite_op_name="scaled_dot_product_attention",
+                            composite_attrs=["scale", "is_causal", "window_size"]),
+        ],
+        input_names=PREFILL_INPUTS, output_names=DECODE_OUTPUTS, entrypoint_name=entrypoint_name)
