@@ -130,7 +130,8 @@ coreai-torch 0.4.4's `convert_branch_subgraph` does not unpack multi-result lowe
 (LayerNorm) inside loop bodies, and looks nested cond/while subgraphs up on the top-level
 module; `fast._patch_branch_conversion` fixes both at convert time.
 
-Measured (same method as above, idle GPU, 2026-12-09; MLX re-measured in the same session):
+Measured (same method as above, idle GPU, 2026-12-09; MLX re-measured in the same session;
+the v2 column was re-measured for base / base.en / turbo, the other v2 numbers are the table above):
 
 | model | v2 (K = 8) | v3 loop | MLX | v3 parity | shipped |
 |---|---|---|---|---|---|
