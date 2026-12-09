@@ -31,6 +31,8 @@ import VoixfulSpeech
 public actor Cohere2Engine {
     private let model: AIModel                        // encoder instance
     private let decodeModel: AIModel                  // decoder instance (see init)
+    /// Split-layout timestamp heads (`timestamps.aimodel`, `heads_<F>`), or nil.
+    private let headsModel: AIModel?
     private let detokenizer: GraniteBPEDetokenizer    // generic id -> bytes table
     private let mel: Cohere2Mel
     private var loaded: [String: InferenceFunction] = [:]
@@ -53,8 +55,48 @@ public actor Cohere2Engine {
     private let languageIds: [String: Int32]
     private let unklangId: Int32
     private let hop: Int
+    /// Word timestamps (`encode_ts_<F>` + sidecars); nil for a text-only asset.
+    private let aligner: Cohere2Aligner?
+    /// Whether this asset carries the alignment heads (`transcribe(..., wordTimestamps: true)`
+    /// fills `Transcript.segments`; otherwise segments stay empty).
+    public nonisolated let supportsWordTimestamps: Bool
 
     static let stepName = "step_cohere2"
+    /// Companion fast-decoder asset inside the main asset directory.
+    static let companionDecoderName = "decoder.aimodel"
+    /// Unrolled decoder: `decode_k<K>` runs K greedy steps per dispatch.
+    static let decodePrefix = "decode_k"
+
+    /// The unrolled decode function to use: `VOIXFUL_COHERE2_UNROLL=<K>` picks
+    /// one (`1` forces the single-step `step_cohere2`), else the largest K the
+    /// asset has; nil when it has none.
+    static func pickUnroll(available names: [String], override: String?) -> Int? {
+        let ks = names.compactMap { n -> Int? in
+            n.hasPrefix(decodePrefix) ? Int(n.dropFirst(decodePrefix.count)) : nil
+        }.sorted()
+        if let o = override.flatMap(Int.init) {
+            return ks.contains(o) ? o : nil
+        }
+        return ks.last
+    }
+
+    private var decodeName: String {
+        unroll.map { "\(Self.decodePrefix)\($0)" } ?? Self.stepName
+    }
+
+    /// Prompt prefill: `prefill_p<P>k<K>` runs the P-token prompt in one
+    /// parallel pass plus K greedy steps (see the converter's
+    /// `Cohere2PrefillDecodeForCoreAI`).
+    struct Prefill: Equatable { let p: Int, k: Int; var name: String { "prefill_p\(p)k\(k)" } }
+
+    static func pickPrefill(available names: [String]) -> Prefill? {
+        names.compactMap { n -> Prefill? in
+            guard n.hasPrefix("prefill_p"), let kIdx = n.lastIndex(of: "k"),
+                  let p = Int(n[n.index(n.startIndex, offsetBy: 9)..<kIdx]),
+                  let k = Int(n[n.index(after: kIdx)...]), p > 0, k > 0 else { return nil }
+            return Prefill(p: p, k: k)
+        }.max { ($0.k, $0.p) < ($1.k, $1.p) }
+    }
 
     /// Language codes the model was trained on (its prompt's language slot).
     public static let languages = ["ar", "de", "el", "en", "es", "fr", "it", "ja",
@@ -106,6 +148,11 @@ public actor Cohere2Engine {
 
     private var kCache: NDArray
     private var vCache: NDArray
+    /// Steps per dispatch of the unrolled `decode_k<K>` function, or nil when
+    /// the asset only has the single-step `step_cohere2` (pre-0.5.1 assets).
+    private let unroll: Int?
+    /// The companion's prompt-prefill function (only with `unroll`), or nil.
+    private let prefill: Prefill?
 
     private static let trace = ProcessInfo.processInfo.environment["COHERE2_TRACE"] != nil
 
@@ -158,6 +205,8 @@ public actor Cohere2Engine {
         self.maxAudioSamples = largest.melFrames * hop
         self.detokenizer = try GraniteBPEDetokenizer(
             tokensURL: modelURL.appendingPathComponent("tokens.json"))
+        self.aligner = try Cohere2Aligner.load(modelURL: modelURL, hop: hop)
+        self.supportsWordTimestamps = aligner != nil
         self.mel = try Cohere2Mel(
             filtersURL: modelURL.appendingPathComponent("mel_filters.f32"),
             nMels: nMels, nFFT: nFFT, winLength: winLength, hop: hop, preemphasis: Float(preemph))
@@ -166,11 +215,25 @@ public actor Cohere2Engine {
         // decoder can land on different compute units (Core AI has no
         // per-function placement API). Coalesces to one when both resolve to the
         // same unit. Defaults measured — see convert/cohere-transcribe-2/README.md.
+        //
+        // The fast decoder (`decode_k<K>`, see `decodeUnrolled`) may ship as a
+        // companion asset inside this one, `decoder.aimodel/` — added to an
+        // existing asset without re-exporting its encoder. When present it is
+        // the decode instance; otherwise the asset's own functions are.
         let encKind = Self.encodeComputeKind, decKind = Self.decodeComputeKind
+        let companion = modelURL.appendingPathComponent(Self.companionDecoderName)
+        let env = ProcessInfo.processInfo.environment
+        let hasCompanion = env["VOIXFUL_COHERE2_COMPANION"] != "0" && env["VOIXFUL_COHERE2_UNROLL"] != "1"
+            && FileManager.default.fileExists(atPath: companion.appendingPathComponent("decoder.json").path)
         let encModel: AIModel
         let decModel: AIModel
         do {
-            if encKind == decKind {
+            if hasCompanion {
+                async let enc = Self.specialize(modelURL, Self.options(encKind))
+                async let dec = Self.specialize(companion, Self.options(decKind))
+                encModel = try await enc
+                decModel = try await dec
+            } else if encKind == decKind {
                 encModel = try await Self.specialize(modelURL, Self.options(encKind))
                 decModel = encModel
             } else {
@@ -184,9 +247,28 @@ public actor Cohere2Engine {
         }
         self.model = encModel
         self.decodeModel = decModel
+        if let c = aligner?.config.companion {
+            do {
+                self.headsModel = try await Self.specialize(modelURL.appendingPathComponent(c), Self.options(encKind))
+            } catch {
+                throw ASRError.modelLoadFailed("specialize(\(c)): \(error)")
+            }
+        } else {
+            self.headsModel = nil
+        }
+
+        self.unroll = Self.pickUnroll(
+            available: decModel.functionNames,
+            override: ProcessInfo.processInfo.environment["VOIXFUL_COHERE2_UNROLL"])
+
+        self.prefill = unroll == nil || env["VOIXFUL_COHERE2_PREFILL"] == "0"
+            ? nil : Self.pickPrefill(available: decModel.functionNames)
 
         var kvType: NDArray.ScalarType = (m["kv_dtype"] as? String) == "float32" ? .float32 : .float16
-        if let desc = decModel.functionDescriptor(for: Self.stepName),
+        if let k = unroll, let desc = decModel.functionDescriptor(for: "\(Self.decodePrefix)\(k)"),
+           case .ndArray(let nd)? = desc.inputDescriptor(of: "k_cache") {
+            kvType = nd.scalarType == .float32 ? .float32 : .float16
+        } else if let desc = decModel.functionDescriptor(for: Self.stepName),
            case .ndArray(let nd)? = desc.stateDescriptor(of: "k_cache") {
             kvType = nd.scalarType == .float32 ? .float32 : .float16
         }
@@ -264,7 +346,8 @@ public actor Cohere2Engine {
     }
 
     private func modelFor(_ name: String) -> AIModel {
-        name.hasPrefix("encode_") ? model : decodeModel
+        if name.hasPrefix("heads_"), let headsModel { return headsModel }
+        return name.hasPrefix("encode_") ? model : decodeModel
     }
 
     private func fn(_ name: String) async throws -> InferenceFunction {
@@ -282,17 +365,67 @@ public actor Cohere2Engine {
         return f
     }
 
+    /// Load every function a session can need, in the background: the decoder
+    /// and the smallest encoder window first (every pass needs them), then the
+    /// larger windows in ascending order, so an utterance that grows past 8 s
+    /// or 16 s does not pay a function load mid-dictation.
+    /// `VOIXFUL_PREWARM=0` disables it, `=smallest` loads only the first two.
+    ///
+    /// User-initiated QoS, not utility: these loads are on the path to the
+    /// user's next dictation, and at utility a background host process (the
+    /// PrivoVoice helper) had them I/O-throttled into minutes — its first Nano
+    /// use sat ~5 min in `prewarm()` with 2.7 s of CPU (a disk-writes report:
+    /// 2.1 GB of file-backed memory dirtied by `MPSGraphPackage
+    /// readResources` at "Effective Thread QoS Utility").
     public func prewarm() {
-        guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
-        guard let smallest = windows.first else { return }
-        let encModel = self.model, decModel = self.decodeModel
-        for name in [smallest.encodeName, Self.stepName] where loaded[name] == nil && pending[name] == nil {
-            let target = name.hasPrefix("encode_") ? encModel : decModel
-            pending[name] = Task.detached(priority: .utility) {
-                (try? target.loadFunction(named: name)) ?? nil
+        let mode = ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"]
+        guard mode != "0" else { return }
+        var names = [decodeName] + windows.map(\.encodeName)
+        if mode == "smallest" { names = Array(names.prefix(2)) }
+        if let prefill { names.insert(prefill.name, at: 1) }
+        // (Split-layout timestamp heads, `heads_<F>`, are not prewarmed: each
+        // loaded one holds ~50 MB of buffers (Nano: 0.35 GB for six) that
+        // plain transcription never uses. They load on first timestamp use.)
+        let todo = names.filter { loaded[$0] == nil && pending[$0] == nil }
+        guard !todo.isEmpty else { return }
+        let encModel = self.model, decModel = self.decodeModel, hModel = self.headsModel
+        // One chain, in order: loads are serialized so the first two are not
+        // slowed by the big windows competing with them.
+        var previous: Task<InferenceFunction?, Never>?
+        for name in todo {
+            let target = name.hasPrefix("heads_") ? (hModel ?? decModel)
+                : name.hasPrefix("encode_") ? encModel : decModel
+            let after = previous
+            let t = Task.detached(priority: .userInitiated) { [weak self] () -> InferenceFunction? in
+                _ = await after?.value
+                let f = (try? target.loadFunction(named: name)) ?? nil
+                await self?.prewarmed(name, f)
+                return f
             }
+            pending[name] = t
+            previous = t
         }
     }
+
+    private func prewarmed(_ name: String, _ f: InferenceFunction?) {
+        guard pending.removeValue(forKey: name) != nil, let f, loaded[name] == nil else { return }
+        loaded[name] = f
+    }
+
+    /// Wall-clock phases of the last pass, in milliseconds (benchmarks, traces).
+    public struct PassTiming: Sendable {
+        public let audioSeconds: Double
+        public let window: Int
+        public let mel: Double, load: Double, encode: Double, decode: Double
+        /// Generated tokens (excluding the prompt) and decoder dispatches.
+        public let tokens: Int, dispatches: Int
+    }
+    public private(set) var lastPassTiming: PassTiming?
+
+    /// True once a pass has completed on this engine: its functions are loaded
+    /// and first-run costs paid, so the next pass costs only its compute.
+    public var hasCompletedPass: Bool { completedPass }
+    private var completedPass = false
 
     // MARK: - Transcribe
 
@@ -314,6 +447,19 @@ public actor Cohere2Engine {
         }
     }
 
+    /// `transcribe(audio:locale:)` that also times every word into
+    /// `Transcript.segments` (seconds from the start of `audio`) when
+    /// `wordTimestamps` is set and the asset has the alignment heads
+    /// (`supportsWordTimestamps`). Opt-in: it runs `encode_ts_<F>` (the encoder
+    /// plus the heads) instead of `encode_<F>`, so plain transcription pays nothing.
+    public func transcribe(audio: [Float], locale: Locale?, wordTimestamps: Bool) async throws -> Transcript {
+        if let locale, !Self.isSupported(locale) { warnUnsupported(locale) }
+        let language = Self.promptLanguage(for: locale)
+        return try await transcribeGate.withLock {
+            try await self.transcribeLocked(audio: audio, language: language, wordTimestamps: wordTimestamps)
+        }
+    }
+
     private let logger = Logger(subsystem: "VoixfulEngine", category: "Cohere2")
     private var warnedLocales: Set<String> = []
 
@@ -327,7 +473,8 @@ public actor Cohere2Engine {
             """)
     }
 
-    private func transcribeLocked(audio: [Float], language: String?) async throws -> Transcript {
+    private func transcribeLocked(audio: [Float], language: String?,
+                                  wordTimestamps: Bool = false) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
         // Never more than one window: the caller (LongForm) segments longer audio.
         let clip = audio.count > maxAudioSamples ? Array(audio[..<maxAudioSamples]) : audio
@@ -353,7 +500,14 @@ public actor Cohere2Engine {
         lengthND.setInt32(at: 0, to: Int32(used))
         let tMel = CFAbsoluteTimeGetCurrent()
 
-        let encode = try await fn(window.encodeName)
+        let timed = wordTimestamps ? aligner : nil
+        let split = timed?.config.companion != nil
+        let encode = try await fn(split ? window.encodeName
+                                  : timed?.functionName(melFrames: window.melFrames) ?? window.encodeName)
+        let headsFn = split ? try await fn(timed!.functionName(melFrames: window.melFrames)) : nil
+        let decodeFn = try await fn(decodeName)
+        var prefillFn: InferenceFunction?
+        if let p = prefill, promptIDs(language: language).count == p.p { prefillFn = try await fn(p.name) }
         let tLoad = CFAbsoluteTimeGetCurrent()
         try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
@@ -363,16 +517,41 @@ public actor Cohere2Engine {
               let crossV = encOut.remove("cross_v")?.ndArray else {
             throw ASRError.missingOutput("cross_k/cross_v")
         }
+        var heads: Cohere2Aligner.HeadOutputs?
+        if let headsFn {
+            guard let hTS = encOut.remove("h_ts")?.ndArray, let hWB = encOut.remove("h_wb")?.ndArray else {
+                throw ASRError.missingOutput("h_ts/h_wb")
+            }
+            var out = try await headsFn.run(inputs: ["h_ts": hTS, "h_wb": hWB, "mel": melND, "length": lengthND])
+            guard let ctc = out.remove("ctc_logprobs")?.ndArray else { throw ASRError.missingOutput("ctc_logprobs") }
+            heads = Cohere2Aligner.HeadOutputs(ctcLogProbs: ctc, boundary: out.remove("boundary")?.ndArray)
+        } else if timed != nil {
+            guard let ctc = encOut.remove("ctc_logprobs")?.ndArray else { throw ASRError.missingOutput("ctc_logprobs") }
+            heads = Cohere2Aligner.HeadOutputs(ctcLogProbs: ctc, boundary: encOut.remove("boundary")?.ndArray)
+        }
         let tEnc = CFAbsoluteTimeGetCurrent()
         // A superseded pass (cancelled while encoding) stops here instead of
         // decoding and holding the gate in front of the pass that replaced it.
         try Task.checkCancellation()
 
         let prompt = promptIDs(language: language)
-        let ids = try await decode(
-            prompt: prompt, encLen: Self.encoderFrames(melFrames: used),
-            crossK: crossK, crossV: crossV)
+        let encLen = Self.encoderFrames(melFrames: used)
+        let ids: [Int32]
+        dispatches = 0
+        if let k = unroll {
+            ids = try await decodeUnrolled(
+                decodeFn, k: k, prefill: prefillFn, prompt: prompt, encLen: encLen, crossK: crossK, crossV: crossV)
+        } else {
+            ids = try await decode(
+                decodeFn, prompt: prompt, encLen: encLen, crossK: crossK, crossV: crossV)
+        }
         let tDec = CFAbsoluteTimeGetCurrent()
+        completedPass = true
+        lastPassTiming = PassTiming(
+            audioSeconds: Double(audio.count) / 16_000, window: window.melFrames,
+            mel: (tMel - t0) * 1000, load: (tLoad - tMel) * 1000,
+            encode: (tEnc - tLoad) * 1000, decode: (tDec - tEnc) * 1000,
+            tokens: ids.count, dispatches: dispatches)
         // Lossy: 128 raw-byte fallback tokens mean a decode cut at the position
         // cap or by the repetition guard can end mid-character; drop only the
         // broken bytes instead of the whole chunk.
@@ -381,43 +560,61 @@ public actor Cohere2Engine {
         if Self.trace {
             let line = String(
                 format: "[cohere2/timing] audio=%.2fs lang=%@ window=%d frames=%d | mel=%.0fms load=%.0fms "
-                    + "encode=%.0fms decode=%.0fms (%d steps, %.1f ms/step)\n",
+                    + "encode=%.0fms decode=%.0fms (%d tokens, %d dispatches of %d, %.1f ms/token)\n",
                 Double(audio.count) / 16_000, language ?? "auto", window.melFrames, used,
                 (tMel - t0) * 1000, (tLoad - tMel) * 1000, (tEnc - tLoad) * 1000, (tDec - tEnc) * 1000,
-                ids.count + prompt.count, (tDec - tEnc) * 1000 / Double(ids.count + prompt.count))
+                ids.count + prompt.count, dispatches, unroll ?? 1,
+                (tDec - tEnc) * 1000 / Double(ids.count + prompt.count))
             FileHandle.standardError.write(Data(line.utf8))
             FileHandle.standardError.write(Data("[cohere2/ids] \(ids.map(String.init).joined(separator: " "))\n".utf8))
         }
-        return Transcript(text: text, segments: [], language: nil)
+        var segments: [Transcript.Segment] = []
+        if let timed, let heads {
+            segments = timed.segments(
+                text: text, pieces: ids.map { detokenizer.decodeLossy([$0]) }, language: language,
+                heads: heads, encFrames: Self.encoderFrames(melFrames: used), melFrames: used)
+        }
+        return Transcript(text: text, segments: segments, language: nil)
     }
 
     // MARK: - Decode
 
-    /// Step the prompt (positions 0..<prompt.count), then greedily until EOS.
-    private func decode(prompt: [Int32], encLen: Int, crossK: NDArray, crossV: NDArray) async throws -> [Int32] {
-        let step = try await fn(Self.stepName)
+    /// Dispatches in the last pass (trace only).
+    private var dispatches = 0
+
+    /// Repetition guard (same as Qwen3-ASR / Granite 5): a long sustained
+    /// short-period cycle at the tail is a greedy loop on non-speech input.
+    /// Returns the ids cut back to one period, or nil when there is no loop.
+    static func repetitionCut(_ ids: [Int32]) -> [Int32]? {
+        let window = 32
+        guard ids.count >= window else { return nil }
+        let tail = Array(ids.suffix(window))
+        for period in 1...3 where (period..<window).allSatisfy({ tail[$0] == tail[$0 - period] }) {
+            return Array(ids.dropLast(window - period))
+        }
+        return nil
+    }
+
+    /// Single-step decoder (`step_cohere2`, K/V caches as function states):
+    /// step the prompt (positions 0..<prompt.count), then greedily until EOS.
+    private func decode(
+        _ step: InferenceFunction, prompt: [Int32], encLen: Int, crossK: NDArray, crossV: NDArray
+    ) async throws -> [Int32] {
         func run(_ tok: Int32, _ pos: Int) async throws -> Int32 {
-            try await runStep(step, tok: tok, pos: pos, encLen: encLen, crossK: crossK, crossV: crossV)
+            dispatches += 1
+            return try await runStep(step, tok: tok, pos: pos, encLen: encLen, crossK: crossK, crossV: crossV)
         }
 
         var tok: Int32 = 0
         for (pos, t) in prompt.enumerated() {
+            try Task.checkCancellation()
             tok = try await run(t, pos)
         }
         var ids: [Int32] = []
         var pos = prompt.count
         while tok != eosId, pos < maxSeq {
             try Task.checkCancellation()   // a cancelled live refresh stops here
-            // Repetition guard (same as Qwen3-ASR / Granite 5): stop on a long
-            // sustained short-period cycle — a greedy loop on non-speech input.
-            let repeatWindow = 32
-            if ids.count >= repeatWindow {
-                let tail = Array(ids.suffix(repeatWindow))
-                for period in 1...3
-                where (period..<repeatWindow).allSatisfy({ tail[$0] == tail[$0 - period] }) {
-                    return Array(ids.dropLast(repeatWindow - period))
-                }
-            }
+            if let cut = Self.repetitionCut(ids) { return cut }
             ids.append(tok)
             // The last position's output would be discarded: don't run it.
             if pos == maxSeq - 1 { break }
@@ -425,6 +622,118 @@ public actor Cohere2Engine {
             pos += 1
         }
         return ids
+    }
+
+    /// Unrolled decoder (`decode_k<K>`): K greedy steps per dispatch, the K/V
+    /// caches plain inputs and the K new rows outputs (see the converter's
+    /// `Cohere2DecodeForCoreAI`). Step j of a dispatch at `pos` feeds the known
+    /// token for position pos + j when there is one (the prompt) and its own
+    /// previous argmax otherwise, so the 6-token prompt and the first generated
+    /// tokens share one dispatch. Tokens past EOS in the last dispatch are
+    /// discarded (their cache rows are never attended: every pass masks rows
+    /// at or beyond its own position).
+    ///
+    /// With `prefill` (`prefill_p<P>k<K>`, P = prompt.count), the first
+    /// dispatch runs the whole prompt in one parallel pass plus K steps and
+    /// returns K + 1 tokens and the cache rows for positions 0 ..< P + K.
+    private func decodeUnrolled(
+        _ fn: InferenceFunction, k: Int, prefill: InferenceFunction?, prompt: [Int32], encLen: Int,
+        crossK: NDArray, crossV: NDArray
+    ) async throws -> [Int32] {
+        var seq = prompt
+        var ids: [Int32] = []
+        var pos = 0
+        var encLenND = NDArray(shape: [1], scalarType: .int32)
+        encLenND.setInt32(at: 0, to: Int32(encLen))
+        if let prefill {
+            var promptND = NDArray(shape: [prompt.count], scalarType: .int32)
+            var pv = promptND.mutableView(as: Int32.self)
+            pv.withUnsafeMutablePointer { p, _, _ in for (j, t) in prompt.enumerated() { p[j] = t } }
+            dispatches += 1
+            var out = try await prefill.run(
+                inputs: ["toks": promptND, "enc_len": encLenND, "cross_k": crossK, "cross_v": crossV])
+            guard let tokens = out.remove("tokens")?.ndArray,
+                  let newK = out.remove("new_k")?.ndArray,
+                  let newV = out.remove("new_v")?.ndArray else {
+                throw ASRError.missingOutput("tokens/new_k/new_v")
+            }
+            let n = tokens.shape[0]           // K + 1
+            let rows = newK.shape[2]          // P + K
+            writeRows(newK, into: &kCache, at: 0, rows: rows, k: rows)
+            writeRows(newV, into: &vCache, at: 0, rows: rows, k: rows)
+            let produced: [Int32] = tokens.view(as: Int32.self).withUnsafePointer { p, _, _ in
+                (0..<n).map { p[$0] }
+            }
+            // produced[j] predicts position prompt.count + j; the last one is
+            // the next dispatch's forced input (its row is not cached yet).
+            for t in produced {
+                if t == eosId { return ids }
+                if let cut = Self.repetitionCut(ids) { return cut }
+                seq.append(t)
+                ids.append(t)
+            }
+            pos = rows
+        }
+        var toksND = NDArray(shape: [k], scalarType: .int32)
+        var nfND = NDArray(shape: [1], scalarType: .int32)
+        var posND = NDArray(shape: [1], scalarType: .int32)
+        while pos < maxSeq {
+            try Task.checkCancellation()   // a cancelled live refresh stops here
+            let nf = min(seq.count - pos, k)
+            var tv = toksND.mutableView(as: Int32.self)
+            tv.withUnsafeMutablePointer { p, _, _ in
+                for j in 0..<k { p[j] = j < nf ? seq[pos + j] : 0 }
+            }
+            nfND.setInt32(at: 0, to: Int32(nf))
+            posND.setInt32(at: 0, to: Int32(pos))
+            dispatches += 1
+            var out = try await fn.run(
+                inputs: ["toks": toksND, "nforced": nfND, "pos": posND, "enc_len": encLenND,
+                         "cross_k": crossK, "cross_v": crossV, "k_cache": kCache, "v_cache": vCache])
+            guard let tokens = out.remove("tokens")?.ndArray,
+                  let newK = out.remove("new_k")?.ndArray,
+                  let newV = out.remove("new_v")?.ndArray else {
+                throw ASRError.missingOutput("tokens/new_k/new_v")
+            }
+            let rows = min(k, maxSeq - pos)
+            writeRows(newK, into: &kCache, at: pos, rows: rows, k: k)
+            writeRows(newV, into: &vCache, at: pos, rows: rows, k: k)
+            let produced: [Int32] = tokens.view(as: Int32.self).withUnsafePointer { p, _, _ in
+                (0..<k).map { p[$0] }
+            }
+            // tokens[j] predicts position pos + j + 1. While known tokens
+            // remain past this dispatch (a prompt/prefix longer than K), it
+            // generated nothing; otherwise the new ones start where the known
+            // sequence ends (j = nf - 1).
+            let known = seq.count
+            for j in (nf - 1)..<k where pos + nf == known {
+                if pos + j + 1 >= maxSeq { return ids }
+                let t = produced[j]
+                if t == eosId { return ids }
+                if let cut = Self.repetitionCut(ids) { return cut }
+                seq.append(t)
+                ids.append(t)
+            }
+            pos += k
+        }
+        return ids
+    }
+
+    /// Copy `rows` new cache rows ([L, KV, K, D]) into the cache ([L, KV, S, D])
+    /// at sequence position `pos`. Element size is 2 (fp16) or 4 (fp32) bytes.
+    private func writeRows(_ src: NDArray, into dst: inout NDArray, at pos: Int, rows: Int, k: Int) {
+        let es = dst.scalarType == .float32 ? 4 : 2
+        let planes = numLayers * kvHeads
+        let rowBytes = headDim * es
+        let s = maxSeq
+        src.rawView().withUnsafeBytes { sp, _, _ in
+            dst.mutableRawView().withUnsafeMutableBytes { dp, _, _ in
+                for plane in 0..<planes {
+                    (dp + (plane * s + pos) * rowBytes).copyMemory(
+                        from: sp + plane * k * rowBytes, byteCount: rows * rowBytes)
+                }
+            }
+        }
     }
 
     private func runStep(

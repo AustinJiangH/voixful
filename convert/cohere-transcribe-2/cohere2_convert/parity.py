@@ -80,13 +80,15 @@ def first_diff(a: list[int], b: list[int]) -> int | None:
     return None if len(a) == len(b) else min(len(a), len(b))
 
 
-def run_cli(voixful: str, asset: str, clip: str, lang: str, compute: str | None) -> tuple[str, list[int], str]:
+def run_cli(voixful: str, asset: str, clip: str, lang: str, compute: str | None,
+            extra: list[str] = ()) -> tuple[str, list[int], str]:
     env = dict(os.environ, COHERE2_TRACE="1")
     if compute:
         enc, _, dec = compute.partition(":")
         env["VOIXFUL_COMPUTE"] = enc
         env["VOIXFUL_COMPUTE_DECODE"] = dec or enc
-    p = subprocess.run([voixful, "transcribe", clip, "--model", asset, "--language", LOCALES.get(lang, lang)],
+    p = subprocess.run([voixful, "transcribe", clip, "--model", asset, "--language", LOCALES.get(lang, lang),
+                        *extra],
                        capture_output=True, text=True, env=env)
     if p.returncode != 0:
         raise RuntimeError(f"voixful failed on {clip}: {p.stderr[-2000:]}")
@@ -108,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--asset", help="converted .aimodel to run through the CLI")
     ap.add_argument("--voixful", default=str(Path(__file__).resolve().parents[3] / ".build/release/voixful"))
     ap.add_argument("--compute", default=None, help="enc:dec compute units for the CLI (default: engine's)")
+    ap.add_argument("--force-backend", action="store_true",
+                    help="pass --backend cohere2 to the CLI (assets without step_cohere2)")
     ap.add_argument("--dither", action="store_true", help="reference with transformers' default dither 1e-5")
     ap.add_argument("--auto", action="store_true",
                     help="decode with language auto-detection (<|unklang|>; CLI --language auto) "
@@ -155,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.asset:
             t0 = time.time()
             text, ids, timing = run_cli(args.voixful, args.asset, c["path"], "auto" if args.auto else c["lang"],
-                                        args.compute)
+                                        args.compute, ["--backend", "cohere2"] if args.force_backend else [])
             row.update({"hyp": text, "tok_exact": ids == ref["ids"], "first_diff": first_diff(ids, ref["ids"]),
                         "n_tok": len(ids), "n_ref_tok": len(ref["ids"]),
                         "wer_vs_ref": error_rate(ref["text"], text, c["lang"]),

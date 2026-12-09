@@ -315,6 +315,193 @@ class Cohere2StepForCoreAI(nn.Module):
         return torch.argmax(logits, dim=-1).to(torch.int32)
 
 
+class Cohere2DecodeForCoreAI(nn.Module):
+    """K unrolled greedy decoder steps per dispatch, functional K/V cache —
+    built from primitive ops (the reference for, and base of,
+    `Cohere2FastDecodeForCoreAI`, which is what ships).
+
+    (toks [K] i32, nforced [1] i32, pos [1] i32, enc_len [1] i32,
+     cross_k, cross_v [L,H,T,D] f16, k_cache, v_cache [L,KV,S,D] f16)
+        -> (tokens [K] i32, new_k, new_v [L,KV,K,D] f16)
+
+    Step j runs position pos + j. Its input token is toks[j] for j < nforced
+    (forced: the prompt, or a known prefix) and otherwise step j-1's in-graph
+    argmax, so one dispatch both prefills and generates. tokens[j] is the argmax
+    after step j (the prediction for position pos + j + 1).
+
+    The caches are plain read-only INPUTS (no in-graph state writes): step j
+    attends cache rows < pos plus this dispatch's own keys 0..j, and the K new
+    rows come back as outputs for the host to copy into the cache at pos. That
+    avoids both the per-step full-cache one-hot blend and Core AI state
+    round-trips, and keeps the graph free of state writes (which mis-lowered in
+    deep graphs on Canary).
+    """
+
+    def __init__(self, model: nn.Module, t_max: int, k: int):
+        super().__init__()
+        dec = model.model.decoder
+        cfg = model.config.decoder_config
+        self.dec = dec
+        self.lm_head = model.proj_out
+        self.n_layers = cfg.num_hidden_layers
+        self.n_heads = cfg.num_attention_heads
+        self.n_kv = cfg.num_key_value_heads
+        self.hd = cfg.head_dim
+        self.hidden = cfg.hidden_size
+        self.t_max = t_max
+        self.k = k
+        # rows past MAX_SEQ keep a dispatch that straddles the cap well-defined
+        # (the host discards anything at or beyond MAX_SEQ)
+        cos, sin = _rope_tables(cfg.rope_parameters["rope_theta"], self.hd, MAX_SEQ + k)
+        self.register_buffer("rope_cos", cos)
+        self.register_buffer("rope_sin", sin)
+        self.register_buffer("arangeS", torch.arange(MAX_SEQ, dtype=torch.int32))
+        self.register_buffer("arangeT", torch.arange(t_max, dtype=torch.int32))
+        self.register_buffer("arangeK", torch.arange(k, dtype=torch.int32))
+
+    def _mlp(self, m, x):
+        return m.down_proj(m.act_fn(m.gate_proj(x)) * m.up_proj(x))
+
+    def forward(self, toks, nforced, pos, enc_len, cross_k, cross_v, k_cache, v_cache):
+        K = self.k
+        neg = torch.full((1,), MASK_NEG, dtype=torch.float32)
+        zero = torch.zeros(1, dtype=torch.float32)
+        cachemask = torch.where(self.arangeS.view(1, 1, 1, MAX_SEQ) < pos.reshape(1, 1, 1, 1), zero, neg)
+        crossmask = torch.where(
+            self.arangeT.view(1, 1, 1, self.t_max) < enc_len.reshape(1, 1, 1, 1), zero, neg)
+        forced = self.arangeK < nforced.reshape(1)                    # [K] bool
+        rep = self.n_heads // self.n_kv
+        scale = self.hd ** -0.5
+        # per layer: this dispatch's new K/V rows so far, each [1,KV,1,D]
+        new_k: list[list[torch.Tensor]] = [[] for _ in range(self.n_layers)]
+        new_v: list[list[torch.Tensor]] = [[] for _ in range(self.n_layers)]
+        outs = []
+        prev = toks[0:1].to(torch.int64)
+        for j in range(K):
+            tok = toks[j:j + 1].to(torch.int64) if j == 0 else torch.where(
+                forced[j:j + 1], toks[j:j + 1].to(torch.int64), prev)
+            p = pos.to(torch.int64).reshape(1) + j
+            x = self.dec.embed_tokens(tok).view(1, 1, self.hidden)
+            cos = F.embedding(p, self.rope_cos)
+            sin = F.embedding(p, self.rope_sin)
+            for li, layer in enumerate(self.dec.layers):
+                sa = layer.self_attn
+                h = rms_norm(layer.input_layernorm, x)
+                q = rms_norm(sa.q_norm, sa.q_proj(h).view(1, 1, self.n_heads, self.hd)).transpose(1, 2)
+                k = rms_norm(sa.k_norm, sa.k_proj(h).view(1, 1, self.n_kv, self.hd)).transpose(1, 2)
+                v = sa.v_proj(h).view(1, 1, self.n_kv, self.hd).transpose(1, 2)
+                q = _rope(q, cos, sin)
+                k = _rope(k, cos, sin)
+                new_k[li].append(k.to(KV_CACHE_DTYPE))
+                new_v[li].append(v.to(KV_CACHE_DTYPE))
+                kl = torch.cat([k_cache[li].unsqueeze(0)] + new_k[li], dim=2)   # [1,KV,S+j+1,D]
+                vl = torch.cat([v_cache[li].unsqueeze(0)] + new_v[li], dim=2)
+                kr = kl.repeat_interleave(rep, dim=1)                            # [1,H,S+j+1,D]
+                vr = vl.repeat_interleave(rep, dim=1)
+                mask = torch.cat([cachemask, torch.zeros(1, 1, 1, j + 1)], dim=-1)
+                s = torch.matmul(q.to(KV_CACHE_DTYPE), kr.transpose(-1, -2)).float() * scale + mask
+                pr = torch.softmax(s, dim=-1).to(KV_CACHE_DTYPE)
+                o = torch.matmul(pr, vr).float().transpose(1, 2).reshape(1, 1, self.n_heads * self.hd)
+                x = x + sa.o_proj(o)
+                ca = layer.encoder_attn
+                h = rms_norm(layer.post_attention_layernorm, x)
+                q = rms_norm(ca.q_norm, ca.q_proj(h).view(1, 1, self.n_heads, self.hd)).transpose(1, 2)
+                ck = cross_k[li].unsqueeze(0)
+                cv = cross_v[li].unsqueeze(0)
+                s = torch.matmul(q.to(KV_CACHE_DTYPE), ck.transpose(-1, -2)).float() * scale + crossmask
+                pr = torch.softmax(s, dim=-1).to(KV_CACHE_DTYPE)
+                o = torch.matmul(pr, cv).float().transpose(1, 2).reshape(1, 1, self.n_heads * self.hd)
+                x = x + ca.o_proj(o)
+                x = x + self._mlp(layer.mlp, rms_norm(layer.final_layernorm, x))
+            x = rms_norm(self.dec.norm, x)
+            logits = self.lm_head(x.view(1, self.hidden))
+            prev = torch.argmax(logits, dim=-1)                      # [1] int64
+            outs.append(prev)
+        tokens = torch.cat(outs).to(torch.int32)                      # [K]
+        nk = torch.cat([torch.cat(r, dim=2) for r in new_k], dim=0)   # [L,KV,K,D]
+        nv = torch.cat([torch.cat(r, dim=2) for r in new_v], dim=0)
+        return tokens, nk, nv
+
+
+class Cohere2FastDecodeForCoreAI(Cohere2DecodeForCoreAI):
+    """`Cohere2DecodeForCoreAI` built from Core AI composite ops: every RMSNorm
+    is a `coreai_torch` `RMSNormImpl` and every attention an `SDPA` (grouped
+    query handled inside), which the converter keeps as single fused ops
+    (`rms_norm`, `scaled_dot_product_attention`) instead of ~6 / ~10 primitive
+    ops each. Same I/O and math. Stage with `export.add_fast_decode`; built
+    by `decoder.py` with fp16 weights and activations."""
+
+    def __init__(self, model: nn.Module, t_max: int, k: int):
+        super().__init__(model, t_max, k)
+        from coreai_torch.composite_ops import SDPA, RMSNormImpl
+
+        self._norm_ids: dict[int, str] = {}
+        norms = nn.ModuleDict()
+        for name, m in model.model.decoder.named_modules():
+            if type(m).__name__ == "CohereAsrV2RMSNorm":
+                s = getattr(m, PRESCALE_ATTR, 1.0)
+                key = name.replace(".", "_") or "root"
+                norms[key] = RMSNormImpl(eps=m.variance_epsilon / (s * s))
+                self._norm_ids[id(m)] = key
+        self.norms = norms
+        self.self_sdpa = SDPA(scale=self.hd ** -0.5)
+        self.cross_sdpa = SDPA(scale=self.hd ** -0.5)
+
+    def _norm(self, norm: nn.Module, x: torch.Tensor) -> torch.Tensor:
+        s = getattr(norm, PRESCALE_ATTR, 1.0)
+        if s != 1.0:
+            x = x * (1.0 / s)
+        return self.norms[self._norm_ids[id(norm)]](x, norm.weight)
+
+    def forward(self, toks, nforced, pos, enc_len, cross_k, cross_v, k_cache, v_cache):
+        K = self.k
+        H, KV, D = self.n_heads, self.n_kv, self.hd
+        cache_ok = (self.arangeS < pos.reshape(1)).view(1, 1, 1, MAX_SEQ)                # bool
+        cross_ok = (self.arangeT < enc_len.reshape(1)).view(1, 1, 1, self.t_max)
+        forced = self.arangeK < nforced.reshape(1)
+        new_k = [[] for _ in range(self.n_layers)]
+        new_v = [[] for _ in range(self.n_layers)]
+        outs = []
+        prev = toks[0:1].to(torch.int64)
+        for j in range(K):
+            tok = toks[j:j + 1].to(torch.int64) if j == 0 else torch.where(
+                forced[j:j + 1], toks[j:j + 1].to(torch.int64), prev)
+            p = pos.to(torch.int64).reshape(1) + j
+            x = self.dec.embed_tokens(tok).view(1, 1, self.hidden)
+            cos = F.embedding(p, self.rope_cos)
+            sin = F.embedding(p, self.rope_sin)
+            mask = torch.cat([cache_ok, torch.ones(1, 1, 1, j + 1, dtype=torch.bool)], dim=-1)
+            for li, layer in enumerate(self.dec.layers):
+                sa = layer.self_attn
+                h = self._norm(layer.input_layernorm, x)
+                q = self._norm(sa.q_norm, sa.q_proj(h).view(1, 1, H, D)).transpose(1, 2)
+                k = self._norm(sa.k_norm, sa.k_proj(h).view(1, 1, KV, D)).transpose(1, 2)
+                v = sa.v_proj(h).view(1, 1, KV, D).transpose(1, 2)
+                q = _rope(q, cos, sin)
+                k = _rope(k, cos, sin)
+                new_k[li].append(k.to(KV_CACHE_DTYPE))
+                new_v[li].append(v.to(KV_CACHE_DTYPE))
+                kl = torch.cat([k_cache[li].unsqueeze(0)] + new_k[li], dim=2)   # [1,KV,S+j+1,D]
+                vl = torch.cat([v_cache[li].unsqueeze(0)] + new_v[li], dim=2)
+                o = self.self_sdpa(q.to(KV_CACHE_DTYPE), kl, vl, mask)           # [1,H,1,D]
+                x = x + sa.o_proj(o.to(x.dtype).transpose(1, 2).reshape(1, 1, H * D))
+                ca = layer.encoder_attn
+                h = self._norm(layer.post_attention_layernorm, x)
+                q = self._norm(ca.q_norm, ca.q_proj(h).view(1, 1, H, D)).transpose(1, 2)
+                o = self.cross_sdpa(q.to(KV_CACHE_DTYPE), cross_k[li].unsqueeze(0),
+                                    cross_v[li].unsqueeze(0), cross_ok)
+                x = x + ca.o_proj(o.to(x.dtype).transpose(1, 2).reshape(1, 1, H * D))
+                x = x + self._mlp(layer.mlp, self._norm(layer.final_layernorm, x))
+            x = self._norm(self.dec.norm, x)
+            logits = self.lm_head(x.view(1, self.hidden))
+            prev = torch.argmax(logits, dim=-1)
+            outs.append(prev)
+        tokens = torch.cat(outs).to(torch.int32)
+        nk = torch.cat([torch.cat(r, dim=2) for r in new_k], dim=0)
+        nv = torch.cat([torch.cat(r, dim=2) for r in new_v], dim=0)
+        return tokens, nk, nv
+
+
 class Cohere2CrossKVForCoreAI(nn.Module):
     """The cross-attention K/V projections alone — a palettization handle so they
     are compressed at the DECODER's level (they feed decoder attention), not the
@@ -326,3 +513,178 @@ class Cohere2CrossKVForCoreAI(nn.Module):
 
     def forward(self, e: torch.Tensor) -> torch.Tensor:
         return sum(ca.k_proj(e).sum() + ca.v_proj(e).sum() for ca in self.cross)
+
+
+class Cohere2FusedDecodeForCoreAI(Cohere2FastDecodeForCoreAI):
+    """`Cohere2FastDecodeForCoreAI` with fused weights — fewer, larger kernels
+    (the Core AI GPU path pays CPU encoding cost per op):
+
+      * self-attention q/k/v is one Linear, the SwiGLU gate/up one Linear;
+      * the per-head q and k norms of self-attention are ONE composite
+        `rms_norm` over [1, H + KV, 1, D] with a (H + KV, 1, D) weight;
+      * RoPE rotates q and k together with a sign-folded sin table.
+
+    Same I/O and math (`decode_k<K>`)."""
+
+    def __init__(self, model: nn.Module, t_max: int, k: int):
+        super().__init__(model, t_max, k)
+        from coreai_torch.composite_ops import RMSNormImpl
+
+        from .fast_encoder import _cat_linear
+
+        H, KV, D = self.n_heads, self.n_kv, self.hd
+        half = D // 2
+        self.register_buffer("rope_sin_signed", torch.cat([-self.rope_sin[:, :half], self.rope_sin[:, half:]], -1))
+        self.qkv = nn.ModuleList()
+        self.gate_up = nn.ModuleList()
+        self.qk_norm = nn.ModuleList()
+        self.qk_w = nn.ParameterList()
+        self.qk_s = []
+        for layer in self.dec.layers:
+            sa = layer.self_attn
+            self.qkv.append(_cat_linear([sa.q_proj, sa.k_proj, sa.v_proj]))
+            self.gate_up.append(_cat_linear([layer.mlp.gate_proj, layer.mlp.up_proj]))
+            s = max(getattr(sa.q_norm, PRESCALE_ATTR, 1.0), getattr(sa.k_norm, PRESCALE_ATTR, 1.0))
+            self.qk_s.append(s)
+            self.qk_norm.append(RMSNormImpl(eps=sa.q_norm.variance_epsilon / (s * s)))
+            w = torch.cat([sa.q_norm.weight.detach().view(1, D).expand(H, D),
+                           sa.k_norm.weight.detach().view(1, D).expand(KV, D)]).reshape(H + KV, 1, D)
+            self.qk_w.append(nn.Parameter(w.clone(), requires_grad=False))
+        dt = self.dec.embed_tokens.weight.dtype
+        for m in (*self.qkv, *self.gate_up):
+            m.to(dt)
+        for p in self.qk_w:
+            p.data = p.data.to(dt)
+
+    def forward(self, toks, nforced, pos, enc_len, cross_k, cross_v, k_cache, v_cache):
+        K = self.k
+        H, KV, D = self.n_heads, self.n_kv, self.hd
+        half = D // 2
+        ff = self.gate_up[0].out_features // 2
+        cache_ok = (self.arangeS < pos.reshape(1)).view(1, 1, 1, MAX_SEQ)
+        cross_ok = (self.arangeT < enc_len.reshape(1)).view(1, 1, 1, self.t_max)
+        forced = self.arangeK < nforced.reshape(1)
+        new_k = [[] for _ in range(self.n_layers)]
+        new_v = [[] for _ in range(self.n_layers)]
+        outs = []
+        prev = toks[0:1].to(torch.int64)
+        for j in range(K):
+            tok = toks[j:j + 1].to(torch.int64) if j == 0 else torch.where(
+                forced[j:j + 1], toks[j:j + 1].to(torch.int64), prev)
+            p = pos.to(torch.int64).reshape(1) + j
+            x = self.dec.embed_tokens(tok).view(1, 1, self.hidden)
+            cos = F.embedding(p, self.rope_cos)                       # [1,D]
+            sin = F.embedding(p, self.rope_sin_signed)
+            mask = torch.cat([cache_ok, torch.ones(1, 1, 1, j + 1, dtype=torch.bool)], dim=-1)
+            for li, layer in enumerate(self.dec.layers):
+                sa = layer.self_attn
+                h = self._norm(layer.input_layernorm, x)
+                qkv = self.qkv[li](h).view(1, H + 2 * KV, 1, D)           # [1,H+2KV,1,D]
+                qk = qkv[:, :H + KV]
+                if self.qk_s[li] != 1.0:
+                    qk = qk * (1.0 / self.qk_s[li])
+                qk = self.qk_norm[li](qk, self.qk_w[li])
+                qk = qk * cos + torch.cat([qk[..., half:], qk[..., :half]], dim=-1) * sin
+                q, k = qk[:, :H], qk[:, H:]
+                v = qkv[:, H + KV:]
+                new_k[li].append(k.to(KV_CACHE_DTYPE))
+                new_v[li].append(v.to(KV_CACHE_DTYPE))
+                kl = torch.cat([k_cache[li].unsqueeze(0)] + new_k[li], dim=2)
+                vl = torch.cat([v_cache[li].unsqueeze(0)] + new_v[li], dim=2)
+                o = self.self_sdpa(q.to(KV_CACHE_DTYPE), kl, vl, mask)
+                x = x + sa.o_proj(o.to(x.dtype).reshape(1, 1, H * D))
+                ca = layer.encoder_attn
+                h = self._norm(layer.post_attention_layernorm, x)
+                q = self._norm(ca.q_norm, ca.q_proj(h).view(1, H, 1, D))
+                o = self.cross_sdpa(q.to(KV_CACHE_DTYPE), cross_k[li].unsqueeze(0),
+                                    cross_v[li].unsqueeze(0), cross_ok)
+                x = x + ca.o_proj(o.to(x.dtype).reshape(1, 1, H * D))
+                g, u = self.gate_up[li](self._norm(layer.final_layernorm, x)).split(ff, dim=-1)
+                x = x + layer.mlp.down_proj(F.silu(g) * u)
+            x = self._norm(self.dec.norm, x)
+            logits = self.lm_head(x.view(1, self.hidden))
+            prev = torch.argmax(logits, dim=-1)
+            outs.append(prev)
+        tokens = torch.cat(outs).to(torch.int32)
+        nk = torch.cat([torch.cat(r, dim=2) for r in new_k], dim=0)
+        nv = torch.cat([torch.cat(r, dim=2) for r in new_v], dim=0)
+        return tokens, nk, nv
+
+
+class Cohere2PrefillDecodeForCoreAI(Cohere2FusedDecodeForCoreAI):
+    """The first dispatch of a transcription, `prefill_p<P>k<K>`: the P-token
+    prompt in ONE parallel pass (causal self-attention over the prompt), then
+    K greedy steps — so the prompt costs about one step instead of P.
+
+    (toks [P] i32, enc_len [1] i32, cross_k, cross_v [L,H,T,D] f16)
+        -> (tokens [K+1] i32, new_k, new_v [L,KV,P+K,D] f16)
+
+    tokens[0] is the prediction after the prompt (position P), tokens[j+1]
+    the prediction after step j (which ran position P + j on tokens[j]).
+    new_k / new_v are the cache rows for positions 0 .. P+K-1. There is no
+    cache input: a transcription starts with an empty cache."""
+
+    def __init__(self, model: nn.Module, t_max: int, k: int, p: int):
+        super().__init__(model, t_max, k)
+        self.p = p
+        self.register_buffer("causal", torch.ones(p, p, dtype=torch.bool).tril().view(1, 1, p, p))
+
+    def _layer(self, li, layer, x, cos, sin, kl_extra, mask, cross_ok, cross_k, cross_v, T):
+        """One decoder layer over T query positions; returns (x, k, v) with this
+        call's K/V rows [1,KV,T,D]. `kl_extra`: earlier rows to attend first."""
+        H, KV, D = self.n_heads, self.n_kv, self.hd
+        half = D // 2
+        ff = self.gate_up[0].out_features // 2
+        sa = layer.self_attn
+        h = self._norm(layer.input_layernorm, x)
+        qkv = self.qkv[li](h).view(1, T, H + 2 * KV, D).transpose(1, 2)    # [1,H+2KV,T,D]
+        qk = qkv[:, :H + KV]
+        if self.qk_s[li] != 1.0:
+            qk = qk * (1.0 / self.qk_s[li])
+        qk = self.qk_norm[li](qk, self.qk_w[li])
+        qk = qk * cos + torch.cat([qk[..., half:], qk[..., :half]], dim=-1) * sin
+        q, k = qk[:, :H], qk[:, H:].to(KV_CACHE_DTYPE)
+        v = qkv[:, H + KV:].to(KV_CACHE_DTYPE)
+        kl = torch.cat(kl_extra[0] + [k], dim=2) if kl_extra[0] else k
+        vl = torch.cat(kl_extra[1] + [v], dim=2) if kl_extra[1] else v
+        o = self.self_sdpa(q.to(KV_CACHE_DTYPE), kl, vl, mask)
+        x = x + sa.o_proj(o.to(x.dtype).transpose(1, 2).reshape(1, T, H * D))
+        ca = layer.encoder_attn
+        h = self._norm(layer.post_attention_layernorm, x)
+        q = self._norm(ca.q_norm, ca.q_proj(h).view(1, T, H, D).transpose(1, 2))
+        o = self.cross_sdpa(q.to(KV_CACHE_DTYPE), cross_k[li].unsqueeze(0), cross_v[li].unsqueeze(0), cross_ok)
+        x = x + ca.o_proj(o.to(x.dtype).transpose(1, 2).reshape(1, T, H * D))
+        g, u = self.gate_up[li](self._norm(layer.final_layernorm, x)).split(ff, dim=-1)
+        return x + layer.mlp.down_proj(F.silu(g) * u), k, v
+
+    def forward(self, toks, enc_len, cross_k, cross_v):
+        P, K = self.p, self.k
+        cross_ok = (self.arangeT < enc_len.reshape(1)).view(1, 1, 1, self.t_max)
+        rows_k = [[] for _ in range(self.n_layers)]
+        rows_v = [[] for _ in range(self.n_layers)]
+        # prompt, all P positions at once
+        x = self.dec.embed_tokens(toks.to(torch.int64)).view(1, P, self.hidden)
+        cos, sin = self.rope_cos[:P], self.rope_sin_signed[:P]
+        for li, layer in enumerate(self.dec.layers):
+            x, k, v = self._layer(li, layer, x, cos, sin, ([], []), self.causal, cross_ok, cross_k, cross_v, P)
+            rows_k[li].append(k)
+            rows_v[li].append(v)
+        x = self._norm(self.dec.norm, x[:, P - 1:])
+        prev = torch.argmax(self.lm_head(x.view(1, self.hidden)), dim=-1)
+        outs = [prev]
+        for j in range(K):
+            x = self.dec.embed_tokens(prev).view(1, 1, self.hidden)
+            cos, sin = self.rope_cos[P + j:P + j + 1], self.rope_sin_signed[P + j:P + j + 1]
+            allow = torch.ones(1, 1, 1, P + j + 1, dtype=torch.bool)
+            for li, layer in enumerate(self.dec.layers):
+                x, k, v = self._layer(li, layer, x, cos, sin, (rows_k[li], rows_v[li]), allow,
+                                      cross_ok, cross_k, cross_v, 1)
+                rows_k[li].append(k)
+                rows_v[li].append(v)
+            x = self._norm(self.dec.norm, x)
+            prev = torch.argmax(self.lm_head(x.view(1, self.hidden)), dim=-1)
+            outs.append(prev)
+        tokens = torch.cat(outs).to(torch.int32)
+        nk = torch.cat([torch.cat(r, dim=2) for r in rows_k], dim=0)
+        nv = torch.cat([torch.cat(r, dim=2) for r in rows_v], dim=0)
+        return tokens, nk, nv

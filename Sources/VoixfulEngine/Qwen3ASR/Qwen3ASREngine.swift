@@ -284,7 +284,7 @@ public actor Qwen3ASREngine {
         let encModel = self.model, decModel = self.decodeModel
         for name in names where loaded[name] == nil && pending[name] == nil {
             let target = name.hasPrefix("encode_") ? encModel : decModel
-            pending[name] = Task.detached(priority: .utility) {
+            pending[name] = Task.detached(priority: .userInitiated) {  // on the path to the next pass (utility is I/O-throttled in a background host)
                 (try? target.loadFunction(named: name)) ?? nil
             }
         }

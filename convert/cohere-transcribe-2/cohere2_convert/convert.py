@@ -41,7 +41,7 @@ from .models import (
 from .pipeline import EOS, TorchPipeline
 from .reference import LANGUAGES, MODES, load_model, load_wav, mel_filters, model_id, prompt_ids
 
-DEFAULT_WINDOWS = [800, 1600, 3500]   # mel frames: 8 s / 16 s / 35 s (upstream max_audio_clip_s)
+DEFAULT_WINDOWS = [500, 800, 1200, 1800, 2600, 3500]   # mel frames: 5-35 s (35 s = upstream max_audio_clip_s)
 DEFAULT_MODE = "clean"
 PRESETS = {"palette4": "w4", "palette6": "w6", "palette8": "w8"}
 _BYTE = re.compile(r"^<0x([0-9A-Fa-f]{2})>$")
@@ -115,8 +115,19 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default="nano", help="nano | 2.0 (or a HF repo id)")
     ap.add_argument("--output", required=False)
     ap.add_argument("--windows", default=",".join(map(str, DEFAULT_WINDOWS)))
-    ap.add_argument("--quantize", choices=["none", *PRESETS], default="palette8",
-                    help="encoder (+ projector) palettization")
+    ap.add_argument("--quantize", choices=["none", "int8", "int8-b32", *PRESETS], default="int8-b32",
+                    help="encoder (+ projector) weights: int8 per-channel / per-32-block (fast graph only), "
+                         "or palettization")
+    ap.add_argument("--encoder-graph", choices=["fast", "legacy"], default="fast",
+                    help="fast: composite rms_norm / SDPA + fused weights, fp16 (fast_encoder.py); "
+                         "legacy: the 0.5.0 primitive-op graph (models.Cohere2EncoderForCoreAI)")
+    ap.add_argument("--timestamp-layout", choices=["split", "fused"], default="split",
+                    help="with --alignment-heads (fast graph): split = encode_<F> also returns the heads' "
+                         "inputs and heads_<F> live in timestamps.aimodel/ (no extra encoder functions); "
+                         "fused = encode_ts_<F> functions (a second encoder graph per window)")
+    ap.add_argument("--decoder-companion", action="store_true",
+                    help="also write the fast decoder companion (decoder.aimodel/, see decoder.py) "
+                         "into the asset")
     ap.add_argument("--decoder-quantize", choices=["same", "none", *PRESETS], default="same",
                     help="decoder palettization (incl. its cross-attention K/V projections)")
     ap.add_argument("--conv-quantize", choices=["auto", "same", "none", *PRESETS], default="auto",
@@ -125,11 +136,19 @@ def main(argv: list[str] | None = None) -> int:
                          "on GPU/ANE: 'mps.permute' type inference), else same as --quantize")
     ap.add_argument("--check-wav", nargs="*", default=None,
                     help="post-palettize torch self-check clips (default: calibration clips)")
+    ap.add_argument("--skip-check", action="store_true",
+                    help="skip the torch self-check (slow with palettized modules: ~1.5 s/token on Nano; "
+                         "check on device with parity.py instead)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--no-export", action="store_true", help="palettize + self-check only")
+    ap.add_argument("--alignment-heads", choices=["off", "none", *PRESETS], default="off",
+                    help="word timestamps: also export encode_ts_<F> (encoder + alignment heads, see "
+                         "alignment.py) with the heads at this precision; off = text only")
     args = ap.parse_args(argv)
     windows = sorted({int(w) for w in args.windows.split(",")})
     dec_q = args.quantize if args.decoder_quantize == "same" else args.decoder_quantize
+    if dec_q.startswith("int8"):   # the legacy step_cohere2 decoder is palettized
+        dec_q = "palette8"
     if not args.no_export:
         if not args.output:
             ap.error("--output is required unless --no-export")
@@ -153,6 +172,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"norm pre-scales: {sum(s > 1 for s in scales.values())}/{len(scales)} norms scaled, "
           f"max {max(scales.values()):g} ({time.time() - t0:.0f}s)")
 
+    # The fast encoder owns fused COPIES of the weights: build it from the
+    # calibrated fp32 model before anything is palettized in place.
+    fast = args.encoder_graph == "fast"
+    core = None
+    if fast:
+        from .fast_encoder import Cohere2FastEncodeFn, add_encode, build_core
+
+        core = build_core(model, "float16")
+
     # 2. Palettize: decoder first (step graph + cross K/V projections), then the
     #    encoder + projector with the cross modules excluded.
     big = pipe.encoders[windows[-1]]
@@ -169,7 +197,31 @@ def main(argv: list[str] | None = None) -> int:
         conv_q = "palette8" if args.quantize == "palette6" else "same"
     if conv_q == "same":
         conv_q = args.quantize
-    if args.quantize != "none":
+    if args.quantize.startswith("int8"):
+        conv_q = "none"   # the k9 depthwise convs do not fit int8 blocks; they stay fp16
+    if args.quantize.startswith("int8"):
+        if not fast:
+            ap.error("--quantize int8 needs --encoder-graph fast")
+        from .fast_encoder import quantize_int8
+
+        t0 = time.time()
+        quantize_int8(Cohere2FastEncodeFn(core, windows[-1], t_max).eval(),
+                      32 if args.quantize == "int8-b32" else None)
+        print(f"int8 fast encoder in {time.time() - t0:.0f}s")
+    elif args.quantize != "none" and fast:
+        t0 = time.time()
+        handle = Cohere2FastEncodeFn(core, windows[-1], t_max).eval()
+        # subsampler Conv2d stays fp16 (small); the depthwise Conv1d follows --conv-quantize
+        skip = [n for n, m in handle.named_modules() if isinstance(m, torch.nn.Conv2d)]
+        convs = [n for n, m in handle.named_modules() if isinstance(m, torch.nn.Conv1d)]
+        if conv_q != args.quantize:
+            skip += convs
+            if conv_q != "none":
+                _palettize(_Conv1dHandle([handle.get_submodule(n) for n in convs]), (), conv_q, args.workers)
+        _palettize(handle, (torch.zeros(1, handle.n_mels, handle.frames),
+                            torch.tensor([handle.frames], dtype=torch.int32)), args.quantize, args.workers, skip=skip)
+        print(f"palettized fast encoder ({args.quantize}; Conv1d {conv_q}) in {time.time() - t0:.0f}s")
+    elif args.quantize != "none":
         t0 = time.time()
         skip = [f"cross.{i}.{p}" for i in range(cfg.decoder_config.num_hidden_layers)
                 for p in ("q_proj", "k_proj", "v_proj", "o_proj")]
@@ -182,9 +234,16 @@ def main(argv: list[str] | None = None) -> int:
                    args.quantize, args.workers, skip=skip)
         print(f"palettized encoder ({args.quantize}; Conv1d {conv_q}) in {time.time() - t0:.0f}s")
 
+    if args.alignment_heads != "off":
+        from .alignment import palettize_heads
+
+        palettize_heads(model, args.alignment_heads, args.workers)
+
     # 3. Self-check the compressed torch pipeline (the exact exported graphs).
+    # (The fast encoder is not in this check: its quantized weights are Core AI
+    # ops after finalize. Check it on device: parity.py --asset.)
     checks = args.check_wav if args.check_wav is not None else clips
-    if args.quantize != "none" or dec_q != "none":
+    if (args.quantize != "none" or dec_q != "none") and not args.skip_check:
         for c in checks:
             t0 = time.time()
             ids = pipe.transcribe_ids(load_wav(c), prompt_ids(processor, lang_of(c), DEFAULT_MODE))
@@ -200,13 +259,41 @@ def main(argv: list[str] | None = None) -> int:
 
     converter = coreai_torch.TorchConverter()
     manifest_windows = []
+    split = fast and args.alignment_heads != "off" and args.timestamp_layout == "split"
+    ac = cfg.alignment_head_config
     for w in windows:
         t0 = time.time()
-        converter.add_exported_program(
-            export_encoder(pipe.encoders[w]), entrypoint_name=f"encode_{w}",
-            input_names=["mel", "length"], output_names=["cross_k", "cross_v"])
+        if split:
+            # encode_<F> also returns the two block outputs the heads read
+            add_encode(converter, Cohere2FastEncodeFn(
+                core, w, t_max, taps=(ac.word_timestamp_layer, ac.word_boundary_layer), tap_dtype=torch.float16
+            ).eval(), f"encode_{w}", ["cross_k", "cross_v", "h_ts", "h_wb"])
+        elif fast:
+            add_encode(converter, Cohere2FastEncodeFn(core, w, t_max).eval(), f"encode_{w}", ["cross_k", "cross_v"])
+        else:
+            converter.add_exported_program(
+                export_encoder(pipe.encoders[w]), entrypoint_name=f"encode_{w}",
+                input_names=["mel", "length"], output_names=["cross_k", "cross_v"])
         manifest_windows.append({"mel_frames": w, "enc_frames": enc_frames(w)})
         print(f"exported encode_{w} (enc frames {enc_frames(w)}) {time.time() - t0:.0f}s")
+    if split:
+        pass   # heads_<F> go to the timestamps.aimodel companion (below)
+    elif args.alignment_heads != "off" and fast:
+        from .alignment import ALIGN_PREFIX, Cohere2FastEncodeTSFn
+
+        for w in windows:
+            t0 = time.time()
+            ts = Cohere2FastEncodeTSFn(
+                Cohere2FastEncodeFn(core, w, t_max, taps=(ac.word_timestamp_layer, ac.word_boundary_layer)).eval(),
+                model).eval()
+            add_encode(converter, ts.fn, f"{ALIGN_PREFIX}{w}",
+                       ["cross_k", "cross_v", "ctc_logprobs", "boundary"], extra=ts)
+            print(f"exported {ALIGN_PREFIX}{w} {time.time() - t0:.0f}s")
+    elif args.alignment_heads != "off":
+        from .alignment import add_timestamp_functions
+
+        t0 = time.time()
+        print(f"exported {add_timestamp_functions(converter, pipe.encoders, model)} {time.time() - t0:.0f}s")
     t0 = time.time()
     converter.add_exported_program(
         export_step(pipe.step), entrypoint_name="step_cohere2",
@@ -247,6 +334,7 @@ def main(argv: list[str] | None = None) -> int:
         "encoder_quantize": args.quantize,
         "decoder_quantize": dec_q,
         "conv_quantize": conv_q if args.quantize != "none" else "none",
+        "encoder_graph": args.encoder_graph,
         # decoder prompt = prompt_prefix + [mode id] + [language id or unklang]
         "prompt_prefix": prefix,
         "default_mode": DEFAULT_MODE,
@@ -255,7 +343,22 @@ def main(argv: list[str] | None = None) -> int:
         "unklang_id": tok.convert_tokens_to_ids("<|unklang|>"),
         "windows": manifest_windows,
     }, indent=1))
+    if args.alignment_heads != "off":
+        from .alignment import write_alignment_sidecars
+
+        write_alignment_sidecars(output_path, model, processor, args.alignment_heads, split=split)
+    if split:
+        from .alignment import HEADS_COMPANION, build_heads_companion
+
+        t0 = time.time()
+        names = build_heads_companion(model, windows, output_path / HEADS_COMPANION)
+        print(f"wrote {HEADS_COMPANION} ({len(names)} heads_<F>) {time.time() - t0:.0f}s")
     print(f"Wrote {output_path} (enc={args.quantize}, dec={dec_q}) + cohere2.json + tokens.json + mel_filters.f32")
+    if args.decoder_companion:
+        from .decoder import main as decoder_main
+
+        decoder_main(["--model", args.model, "--output", str(output_path / "decoder.aimodel"),
+                      "--windows", ",".join(map(str, windows))])
     return 0
 
 

@@ -115,7 +115,7 @@ public actor GraniteNAREngine {
         guard let smallest = windows.first else { return }
         let model = self.model
         for name in [smallest.encodeName, smallest.editName] where loaded[name] == nil && pending[name] == nil {
-            pending[name] = Task.detached(priority: .utility) {
+            pending[name] = Task.detached(priority: .userInitiated) {  // on the path to the next pass (utility is I/O-throttled in a background host)
                 (try? model.loadFunction(named: name)) ?? nil
             }
         }

@@ -92,6 +92,31 @@ final class Cohere2Tests: XCTestCase {
         XCTAssertEqual(audio, Cohere2Engine.warmUpAudio)   // deterministic
     }
 
+    func testUnrolledDecodeSelection() {
+        let names = ["encode_800", "step_cohere2", "decode_k4", "decode_k8"]
+        XCTAssertEqual(Cohere2Engine.pickUnroll(available: names, override: nil), 8, "largest K by default")
+        XCTAssertEqual(Cohere2Engine.pickUnroll(available: names, override: "4"), 4)
+        XCTAssertNil(Cohere2Engine.pickUnroll(available: names, override: "1"), "1 forces step_cohere2")
+        XCTAssertNil(Cohere2Engine.pickUnroll(available: ["encode_800", "step_cohere2"], override: nil),
+                     "pre-unroll assets keep the single-step decoder")
+    }
+
+    func testPrefillSelection() {
+        XCTAssertEqual(Cohere2Engine.pickPrefill(available: ["decode_k8", "prefill_p6k8"]),
+                       Cohere2Engine.Prefill(p: 6, k: 8))
+        XCTAssertEqual(Cohere2Engine.pickPrefill(available: ["prefill_p6k8"])?.name, "prefill_p6k8")
+        XCTAssertNil(Cohere2Engine.pickPrefill(available: ["decode_k8", "step_cohere2"]),
+                     "companions without a prefill keep the plain unrolled decode")
+        XCTAssertNil(Cohere2Engine.pickPrefill(available: ["prefill_pxk8", "prefill_p6k"]))
+    }
+
+    func testRepetitionCut() {
+        let loop = [Int32](repeating: 0, count: 2) + (0..<16).flatMap { _ in [Int32(7), 9] }
+        XCTAssertEqual(Cohere2Engine.repetitionCut(loop), [0, 0, 7, 9])
+        XCTAssertNil(Cohere2Engine.repetitionCut((0..<40).map(Int32.init)))
+        XCTAssertNil(Cohere2Engine.repetitionCut([Int32](repeating: 5, count: 31)), "needs a full window")
+    }
+
     func testDetectedByStepEntrypoint() {
         let c2: Set<String> = ["encode_800", "encode_1600", "encode_3500", "step_cohere2"]
         XCTAssertEqual(ModelBackend.classify(.init(names: c2, encodeHasStates: false)), .cohere2)

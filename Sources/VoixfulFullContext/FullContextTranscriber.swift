@@ -62,14 +62,42 @@ public protocol FullContextEngine: Actor {
     /// silence (Cohere Transcribe 2 returns "" before encoding) overrides it
     /// with audio that actually reaches its encoder and decoder.
     static var warmUpAudio: [Float] { get }
+
+    /// True when a pass on this engine would cost only its compute: its
+    /// inference functions are loaded and first-run costs paid. The live
+    /// transcriber shows its "[ preparing … ]" notice only while this is false.
+    /// Default: this engine instance has completed a pass through
+    /// `LiveFullContextTranscriber` or a resident model's warm-up (see
+    /// `FullContextWarmth`).
+    var isWarm: Bool { get }
 }
 
 extension FullContextEngine {
+    public var isWarm: Bool { FullContextWarmth.contains(self) }
+
     public func transcribe(audio: [Float], locale: Locale?) async throws -> Transcript {
         try await transcribe(audio: audio)
     }
 
     public static var warmUpAudio: [Float] { [Float](repeating: 0, count: 8_000) }
+}
+
+/// Which engine instances have completed a transcribe pass (weakly held, so a
+/// freed engine — and a new one reusing its address — is never "warm").
+/// Backs the default `FullContextEngine.isWarm`.
+public enum FullContextWarmth {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static let engines = NSHashTable<AnyObject>.weakObjects()
+
+    public static func mark(_ engine: some FullContextEngine) {
+        lock.lock(); defer { lock.unlock() }
+        engines.add(engine)
+    }
+
+    public static func contains(_ engine: some FullContextEngine) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return engines.contains(engine)
+    }
 }
 
 public actor FullContextTranscriber<Engine: FullContextEngine>: Transcribing {
@@ -137,14 +165,21 @@ public actor FullContextTranscriber<Engine: FullContextEngine>: Transcribing {
             // the engine's fixed encoder window (Parakeet: 10 s) transcribes in
             // full instead of being truncated at the window. One pass when it
             // already fits.
-            let text = try await LongForm.transcribe(audio: utterance, with: engine, locale: locale)
             let start = utteranceStart ?? 0
             let duration = Double(samplesSeen) / 16_000.0
+            // `.audioTimeRange`: word runs from engines that time words (see
+            // WordTimestamps.swift), else one run over the utterance. Opt-in —
+            // the untimed path is unchanged.
+            let text = attributeOptions.contains(.audioTimeRange)
+                ? LongForm.attributed(
+                    try await LongForm.transcribeTimed(audio: utterance, with: engine, locale: locale),
+                    offset: start, whole: AudioTimeRange(start: start, duration: duration))
+                : AttributedString(try await LongForm.transcribe(audio: utterance, with: engine, locale: locale))
             let range = CMTimeRange(
                 start: CMTime(seconds: start, preferredTimescale: 1_000),
                 duration: CMTime(seconds: duration, preferredTimescale: 1_000))
             continuation.yield(TranscriptionResult(
-                text: AttributedString(text), range: range, isFinal: true))
+                text: text, range: range, isFinal: true))
             continuation.finish()
         } catch {
             let wrapped = VoixfulError.engine("finalize failed: \(error)")
