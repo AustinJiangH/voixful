@@ -82,6 +82,20 @@ public actor Cohere2Engine {
         unroll.map { "\(Self.decodePrefix)\($0)" } ?? Self.stepName
     }
 
+    /// Prompt prefill: `prefill_p<P>k<K>` runs the P-token prompt in one
+    /// parallel pass plus K greedy steps (see the converter's
+    /// `Cohere2PrefillDecodeForCoreAI`).
+    struct Prefill: Equatable { let p: Int, k: Int; var name: String { "prefill_p\(p)k\(k)" } }
+
+    static func pickPrefill(available names: [String]) -> Prefill? {
+        names.compactMap { n -> Prefill? in
+            guard n.hasPrefix("prefill_p"), let kIdx = n.lastIndex(of: "k"),
+                  let p = Int(n[n.index(n.startIndex, offsetBy: 9)..<kIdx]),
+                  let k = Int(n[n.index(after: kIdx)...]), p > 0, k > 0 else { return nil }
+            return Prefill(p: p, k: k)
+        }.max { ($0.k, $0.p) < ($1.k, $1.p) }
+    }
+
     /// Language codes the model was trained on (its prompt's language slot).
     public static let languages = ["ar", "de", "el", "en", "es", "fr", "it", "ja",
                                    "ko", "nl", "pl", "pt", "vi", "zh"]
@@ -135,6 +149,8 @@ public actor Cohere2Engine {
     /// Steps per dispatch of the unrolled `decode_k<K>` function, or nil when
     /// the asset only has the single-step `step_cohere2` (pre-0.5.1 assets).
     private let unroll: Int?
+    /// The companion's prompt-prefill function (only with `unroll`), or nil.
+    private let prefill: Prefill?
 
     private static let trace = ProcessInfo.processInfo.environment["COHERE2_TRACE"] != nil
 
@@ -233,6 +249,9 @@ public actor Cohere2Engine {
         self.unroll = Self.pickUnroll(
             available: decModel.functionNames,
             override: ProcessInfo.processInfo.environment["VOIXFUL_COHERE2_UNROLL"])
+
+        self.prefill = unroll == nil || env["VOIXFUL_COHERE2_PREFILL"] == "0"
+            ? nil : Self.pickPrefill(available: decModel.functionNames)
 
         var kvType: NDArray.ScalarType = (m["kv_dtype"] as? String) == "float32" ? .float32 : .float16
         if let k = unroll, let desc = decModel.functionDescriptor(for: "\(Self.decodePrefix)\(k)"),
@@ -351,6 +370,7 @@ public actor Cohere2Engine {
         guard mode != "0" else { return }
         var names = [decodeName] + windows.map(\.encodeName)
         if mode == "smallest" { names = Array(names.prefix(2)) }
+        if let prefill { names.insert(prefill.name, at: 1) }
         let todo = names.filter { loaded[$0] == nil && pending[$0] == nil }
         guard !todo.isEmpty else { return }
         let encModel = self.model, decModel = self.decodeModel
@@ -375,6 +395,16 @@ public actor Cohere2Engine {
         guard pending.removeValue(forKey: name) != nil, let f, loaded[name] == nil else { return }
         loaded[name] = f
     }
+
+    /// Wall-clock phases of the last pass, in milliseconds (benchmarks, traces).
+    public struct PassTiming: Sendable {
+        public let audioSeconds: Double
+        public let window: Int
+        public let mel: Double, load: Double, encode: Double, decode: Double
+        /// Generated tokens (excluding the prompt) and decoder dispatches.
+        public let tokens: Int, dispatches: Int
+    }
+    public private(set) var lastPassTiming: PassTiming?
 
     /// True once a pass has completed on this engine: its functions are loaded
     /// and first-run costs paid, so the next pass costs only its compute.
@@ -457,6 +487,8 @@ public actor Cohere2Engine {
         let timed = wordTimestamps ? aligner : nil
         let encode = try await fn(timed?.functionName(melFrames: window.melFrames) ?? window.encodeName)
         let decodeFn = try await fn(decodeName)
+        var prefillFn: InferenceFunction?
+        if let p = prefill, promptIDs(language: language).count == p.p { prefillFn = try await fn(p.name) }
         let tLoad = CFAbsoluteTimeGetCurrent()
         try Task.checkCancellation()   // superseded during mel: skip the (uninterruptible) encode
         var encOut = try await encode.run(
@@ -481,13 +513,18 @@ public actor Cohere2Engine {
         dispatches = 0
         if let k = unroll {
             ids = try await decodeUnrolled(
-                decodeFn, k: k, prompt: prompt, encLen: encLen, crossK: crossK, crossV: crossV)
+                decodeFn, k: k, prefill: prefillFn, prompt: prompt, encLen: encLen, crossK: crossK, crossV: crossV)
         } else {
             ids = try await decode(
                 decodeFn, prompt: prompt, encLen: encLen, crossK: crossK, crossV: crossV)
         }
         let tDec = CFAbsoluteTimeGetCurrent()
         completedPass = true
+        lastPassTiming = PassTiming(
+            audioSeconds: Double(audio.count) / 16_000, window: window.melFrames,
+            mel: (tMel - t0) * 1000, load: (tLoad - tMel) * 1000,
+            encode: (tEnc - tLoad) * 1000, decode: (tDec - tEnc) * 1000,
+            tokens: ids.count, dispatches: dispatches)
         // Lossy: 128 raw-byte fallback tokens mean a decode cut at the position
         // cap or by the repetition guard can end mid-character; drop only the
         // broken bytes instead of the whole chunk.
@@ -568,17 +605,51 @@ public actor Cohere2Engine {
     /// tokens share one dispatch. Tokens past EOS in the last dispatch are
     /// discarded (their cache rows are never attended: every pass masks rows
     /// at or beyond its own position).
+    ///
+    /// With `prefill` (`prefill_p<P>k<K>`, P = prompt.count), the first
+    /// dispatch runs the whole prompt in one parallel pass plus K steps and
+    /// returns K + 1 tokens and the cache rows for positions 0 ..< P + K.
     private func decodeUnrolled(
-        _ fn: InferenceFunction, k: Int, prompt: [Int32], encLen: Int, crossK: NDArray, crossV: NDArray
+        _ fn: InferenceFunction, k: Int, prefill: InferenceFunction?, prompt: [Int32], encLen: Int,
+        crossK: NDArray, crossV: NDArray
     ) async throws -> [Int32] {
         var seq = prompt
         var ids: [Int32] = []
         var pos = 0
+        var encLenND = NDArray(shape: [1], scalarType: .int32)
+        encLenND.setInt32(at: 0, to: Int32(encLen))
+        if let prefill {
+            var promptND = NDArray(shape: [prompt.count], scalarType: .int32)
+            var pv = promptND.mutableView(as: Int32.self)
+            pv.withUnsafeMutablePointer { p, _, _ in for (j, t) in prompt.enumerated() { p[j] = t } }
+            dispatches += 1
+            var out = try await prefill.run(
+                inputs: ["toks": promptND, "enc_len": encLenND, "cross_k": crossK, "cross_v": crossV])
+            guard let tokens = out.remove("tokens")?.ndArray,
+                  let newK = out.remove("new_k")?.ndArray,
+                  let newV = out.remove("new_v")?.ndArray else {
+                throw ASRError.missingOutput("tokens/new_k/new_v")
+            }
+            let n = tokens.shape[0]           // K + 1
+            let rows = newK.shape[2]          // P + K
+            writeRows(newK, into: &kCache, at: 0, rows: rows, k: rows)
+            writeRows(newV, into: &vCache, at: 0, rows: rows, k: rows)
+            let produced: [Int32] = tokens.view(as: Int32.self).withUnsafePointer { p, _, _ in
+                (0..<n).map { p[$0] }
+            }
+            // produced[j] predicts position prompt.count + j; the last one is
+            // the next dispatch's forced input (its row is not cached yet).
+            for t in produced {
+                if t == eosId { return ids }
+                if let cut = Self.repetitionCut(ids) { return cut }
+                seq.append(t)
+                ids.append(t)
+            }
+            pos = rows
+        }
         var toksND = NDArray(shape: [k], scalarType: .int32)
         var nfND = NDArray(shape: [1], scalarType: .int32)
         var posND = NDArray(shape: [1], scalarType: .int32)
-        var encLenND = NDArray(shape: [1], scalarType: .int32)
-        encLenND.setInt32(at: 0, to: Int32(encLen))
         while pos < maxSeq {
             try Task.checkCancellation()   // a cancelled live refresh stops here
             let nf = min(seq.count - pos, k)

@@ -101,6 +101,15 @@ final class Cohere2Tests: XCTestCase {
                      "pre-unroll assets keep the single-step decoder")
     }
 
+    func testPrefillSelection() {
+        XCTAssertEqual(Cohere2Engine.pickPrefill(available: ["decode_k8", "prefill_p6k8"]),
+                       Cohere2Engine.Prefill(p: 6, k: 8))
+        XCTAssertEqual(Cohere2Engine.pickPrefill(available: ["prefill_p6k8"])?.name, "prefill_p6k8")
+        XCTAssertNil(Cohere2Engine.pickPrefill(available: ["decode_k8", "step_cohere2"]),
+                     "companions without a prefill keep the plain unrolled decode")
+        XCTAssertNil(Cohere2Engine.pickPrefill(available: ["prefill_pxk8", "prefill_p6k"]))
+    }
+
     func testRepetitionCut() {
         let loop = [Int32](repeating: 0, count: 2) + (0..<16).flatMap { _ in [Int32(7), 9] }
         XCTAssertEqual(Cohere2Engine.repetitionCut(loop), [0, 0, 7, 9])
