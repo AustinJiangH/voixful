@@ -9,9 +9,10 @@ not gated. This is a different architecture from `convert/cohere-transcribe`
 
 > **Status: both sizes converted and validated on-device** (M5 Pro, macOS 27
 > build 26B123, coreai-torch 0.4.4, coreai-opt 0.5.0, transformers 5.27.0).
-> Shipping builds (palette8 encoder + decoder, chosen by measurement below):
-> `cohere-transcribe-2.0-nano-palette8.aimodel` (429 MB) and
-> `cohere-transcribe-2.0-palette8.aimodel` (2050 MB), published on Hugging Face
+> Shipping builds (v2: fast int8 encoder, fp16 fast decoder, timestamp heads — see
+> "Fast encoder (v2)" below; the first palette8 builds were replaced):
+> `cohere-transcribe-2.0-nano-v2.aimodel` (610 MB) and
+> `cohere-transcribe-2.0-v2.aimodel` (2.4 GB), published on Hugging Face
 > as `AustinJiangH/voixful-cohere-transcribe-2.0-nano` and
 > `AustinJiangH/voixful-cohere-transcribe-2.0` (repo root = the `.aimodel`
 > contents; both `models.json` entries are downloadable).

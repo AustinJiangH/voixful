@@ -181,16 +181,16 @@ final class ModelRegistryTests: XCTestCase {
         }
     }
 
-    /// The install asset follows the `<id>-palette<bits>.aimodel` naming the
-    /// convert pipelines emit — `palette4` for every backend except where a
-    /// higher bit depth was chosen by measurement (Cohere Transcribe 2 ships
-    /// `palette8`: its 4-bit encoder drifts from the reference on ~half the
-    /// upstream test clips, and 6-bit encoder weights don't stay compressed at
-    /// runtime — see convert/cohere-transcribe-2/README.md).
+    /// The install asset follows the `<id>-palette4.aimodel` naming the
+    /// convert pipelines emit. Cohere Transcribe 2 is the exception: its
+    /// shipping build is `<id>-v2.aimodel` (int8 fused-op encoder, fp16
+    /// decoder companion, timestamp heads — see
+    /// convert/cohere-transcribe-2/README.md), which replaced the first
+    /// `palette8` build.
     func testAssetNameFollowsConvention() throws {
         let registry = try ModelRegistry.load()
         for model in registry.models {
-            let bits = model.backend == "cohere2" ? "palette8" : "palette4"
+            let bits = model.backend == "cohere2" ? "v2" : "palette4"
             XCTAssertEqual(
                 model.download.assetName, "\(model.id)-\(bits).aimodel",
                 "\(model.id): assetName should be '<id>-\(bits).aimodel'"

@@ -76,7 +76,7 @@
       "singlePassWindowSeconds": null,
       "accuracy": 7,
       "speed": 10,
-      "shortDescription": "Lowest-latency dictation \u2014 words appear while you speak.",
+      "shortDescription": "Lowest-latency dictation — words appear while you speak.",
       "wer": 5.73,
       "license": "LicenseRef-NVIDIA-Open-Model-License",
       "excludeFromDownloads": false,
@@ -302,7 +302,7 @@
       "singlePassWindowSeconds": 15,
       "accuracy": 8,
       "speed": 7,
-      "shortDescription": "SOTA multilingual AED \u2014 gated upstream, so not auto-downloaded (import locally).",
+      "shortDescription": "SOTA multilingual AED — gated upstream, so not auto-downloaded (import locally).",
       "wer": 5.2,
       "license": "LicenseRef-Cohere-Transcribe-Gated",
       "excludeFromDownloads": true,
@@ -333,7 +333,7 @@
       "wer": 5.06,
       "license": "CC-BY-4.0",
       "excludeFromDownloads": false,
-      "notes": "convertedSizeMB measured from the decoder-split palette4 variant (canary-qwen-2.5b-palette4-d.aimodel) \u2014 the only palette4 asset present on disk.",
+      "notes": "convertedSizeMB measured from the decoder-split palette4 variant (canary-qwen-2.5b-palette4-d.aimodel) — the only palette4 asset present on disk.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-canary-qwen-2.5b",
@@ -481,11 +481,11 @@
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
       "speed": 7,
-      "shortDescription": "English-only Whisper base \u2014 same tiny footprint and fast decode (~0.13s), better English WER than multilingual base.",
+      "shortDescription": "English-only Whisper base — same tiny footprint and fast decode (~0.13s), better English WER than multilingual base.",
       "wer": 10.33,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "English-only (`.en`) checkpoint: the decoder is primed with [<|startoftranscript|>, <|notimestamps|>] (no language, no task token) per the checkpoint's forced_decoder_ids \u2014 the multilingual [sot, <|en|>, <|transcribe|>, notimestamps] prompt is off-distribution here. Published (palette4) to Hugging Face. wer is the Open ASR Leaderboard 8-dataset English composite average for openai/whisper-base.en.",
+      "notes": "English-only (`.en`) checkpoint: the decoder is primed with [<|startoftranscript|>, <|notimestamps|>] (no language, no task token) per the checkpoint's forced_decoder_ids — the multilingual [sot, <|en|>, <|transcribe|>, notimestamps] prompt is off-distribution here. Published (palette4) to Hugging Face. wer is the Open ASR Leaderboard 8-dataset English composite average for openai/whisper-base.en.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-base.en",
@@ -1137,7 +1137,7 @@
         "vi"
       ],
       "params": "0.45B",
-      "convertedSizeMB": 429,
+      "convertedSizeMB": 610,
       "singlePassWindowSeconds": 35,
       "accuracy": 7,
       "speed": 7,
@@ -1145,12 +1145,12 @@
       "wer": 5.77,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "Converted via convert/cohere-transcribe-2 (--model nano) and validated on-device on M5 Pro: palette8 encoder + palette8 decoder. On the upstream test clips (2 FLEURS clips x 14 languages + the en fixture) the asset matches upstream transformers token-for-token on 25/29 and differs by one word / one punctuation mark on the rest (mean WER vs upstream 0.23%); palette4 drifts on ~half the clips and 6-bit encoder weights are decompressed at load (7.9 GB RSS). convertedSizeMB is measured (du -sm). speed 7 is measured: warm pass ~0.22 s on the 5.5 s fixture (encode 57 ms + 31 decoder steps x 5.2 ms, ANE). wer 5.77 is the Open ASR Leaderboard v1.18 9-set mean from the model card. Published on Hugging Face.",
+      "notes": "Converted via convert/cohere-transcribe-2 (--model nano), v2 asset: fused-op encoder with int8 weights (one scale per 32 channels) and six windows (5/8/12/18/26/35 s), fp16 fast decoder companion (decode_k8 + prompt prefill), word-timestamp heads in timestamps.aimodel. Validated on-device on M5 Pro: token-exact vs upstream transformers on 28/29 test clips (2 FLEURS clips x 14 languages + the en fixture); word boundaries within 40 ms of upstream for 99%. convertedSizeMB is measured (du -sm). Warm pass on GPU: ~56 ms for a 10 s clip, ~96 ms for 25.7 s (mlx-audio bf16 on the same machine: 60 / 104 ms). wer 5.77 is the Open ASR Leaderboard v1.18 9-set mean from the model card. Published on Hugging Face.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-cohere-transcribe-2.0-nano",
         "revision": "main",
-        "assetName": "cohere-transcribe-2.0-nano-palette8.aimodel"
+        "assetName": "cohere-transcribe-2.0-nano-v2.aimodel"
       }
     },
     {
@@ -1177,7 +1177,7 @@
         "vi"
       ],
       "params": "2B",
-      "convertedSizeMB": 2050,
+      "convertedSizeMB": 2438,
       "singlePassWindowSeconds": 35,
       "accuracy": 9,
       "speed": 7,
@@ -1185,12 +1185,12 @@
       "wer": 4.97,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "Converted via convert/cohere-transcribe-2 (--model 2.0) and validated on-device on M5 Pro: palette8 encoder + palette8 decoder, token-exact with upstream transformers on all 29 upstream test clips (14 languages + the en fixture). palette4 encoder + palette6 decoder (1073 MB) matched 19/29 (+0.14 pt WER) and was not shipped. convertedSizeMB is measured (du -sm). speed 7 is measured: warm pass ~0.41 s on the 5.5 s fixture (encode 152 ms + 31 decoder steps x 8.2 ms, ANE). wer 4.97 is the Open ASR Leaderboard v1.18 9-set mean from the model card. Published on Hugging Face.",
+      "notes": "Converted via convert/cohere-transcribe-2 (--model 2.0), v2 asset: fused-op encoder with int8 weights (one scale per 32 channels) and six windows (5/8/12/18/26/35 s), fp16 fast decoder companion (decode_k8 + prompt prefill), word-timestamp heads in timestamps.aimodel. Validated on-device on M5 Pro: token-exact vs upstream transformers on 29/29 test clips; word boundaries within 40 ms of upstream for 99%. convertedSizeMB is measured (du -sm). Warm pass on GPU: ~124 ms for a 10 s clip, ~198 ms for 25.7 s (mlx-audio bf16: 128 / 233 ms); peak memory ~2.75 GB. wer 4.97 is the Open ASR Leaderboard mean from the model card. Published on Hugging Face.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-cohere-transcribe-2.0",
         "revision": "main",
-        "assetName": "cohere-transcribe-2.0-palette8.aimodel"
+        "assetName": "cohere-transcribe-2.0-v2.aimodel"
       }
     }
   ]
