@@ -31,6 +31,8 @@ import VoixfulSpeech
 public actor Cohere2Engine {
     private let model: AIModel                        // encoder instance
     private let decodeModel: AIModel                  // decoder instance (see init)
+    /// Split-layout timestamp heads (`timestamps.aimodel`, `heads_<F>`), or nil.
+    private let headsModel: AIModel?
     private let detokenizer: GraniteBPEDetokenizer    // generic id -> bytes table
     private let mel: Cohere2Mel
     private var loaded: [String: InferenceFunction] = [:]
@@ -245,6 +247,15 @@ public actor Cohere2Engine {
         }
         self.model = encModel
         self.decodeModel = decModel
+        if let c = aligner?.config.companion {
+            do {
+                self.headsModel = try await Self.specialize(modelURL.appendingPathComponent(c), Self.options(encKind))
+            } catch {
+                throw ASRError.modelLoadFailed("specialize(\(c)): \(error)")
+            }
+        } else {
+            self.headsModel = nil
+        }
 
         self.unroll = Self.pickUnroll(
             available: decModel.functionNames,
@@ -335,7 +346,8 @@ public actor Cohere2Engine {
     }
 
     private func modelFor(_ name: String) -> AIModel {
-        name.hasPrefix("encode_") ? model : decodeModel
+        if name.hasPrefix("heads_"), let headsModel { return headsModel }
+        return name.hasPrefix("encode_") ? model : decodeModel
     }
 
     private func fn(_ name: String) async throws -> InferenceFunction {
@@ -371,14 +383,18 @@ public actor Cohere2Engine {
         var names = [decodeName] + windows.map(\.encodeName)
         if mode == "smallest" { names = Array(names.prefix(2)) }
         if let prefill { names.insert(prefill.name, at: 1) }
+        // (Split-layout timestamp heads, `heads_<F>`, are not prewarmed: each
+        // loaded one holds ~50 MB of buffers (Nano: 0.35 GB for six) that
+        // plain transcription never uses. They load on first timestamp use.)
         let todo = names.filter { loaded[$0] == nil && pending[$0] == nil }
         guard !todo.isEmpty else { return }
-        let encModel = self.model, decModel = self.decodeModel
+        let encModel = self.model, decModel = self.decodeModel, hModel = self.headsModel
         // One chain, in order: loads are serialized so the first two are not
         // slowed by the big windows competing with them.
         var previous: Task<InferenceFunction?, Never>?
         for name in todo {
-            let target = name.hasPrefix("encode_") ? encModel : decModel
+            let target = name.hasPrefix("heads_") ? (hModel ?? decModel)
+                : name.hasPrefix("encode_") ? encModel : decModel
             let after = previous
             let t = Task.detached(priority: .userInitiated) { [weak self] () -> InferenceFunction? in
                 _ = await after?.value
@@ -485,7 +501,10 @@ public actor Cohere2Engine {
         let tMel = CFAbsoluteTimeGetCurrent()
 
         let timed = wordTimestamps ? aligner : nil
-        let encode = try await fn(timed?.functionName(melFrames: window.melFrames) ?? window.encodeName)
+        let split = timed?.config.companion != nil
+        let encode = try await fn(split ? window.encodeName
+                                  : timed?.functionName(melFrames: window.melFrames) ?? window.encodeName)
+        let headsFn = split ? try await fn(timed!.functionName(melFrames: window.melFrames)) : nil
         let decodeFn = try await fn(decodeName)
         var prefillFn: InferenceFunction?
         if let p = prefill, promptIDs(language: language).count == p.p { prefillFn = try await fn(p.name) }
@@ -498,9 +517,17 @@ public actor Cohere2Engine {
               let crossV = encOut.remove("cross_v")?.ndArray else {
             throw ASRError.missingOutput("cross_k/cross_v")
         }
-        let heads = try timed.map { _ -> Cohere2Aligner.HeadOutputs in
+        var heads: Cohere2Aligner.HeadOutputs?
+        if let headsFn {
+            guard let hTS = encOut.remove("h_ts")?.ndArray, let hWB = encOut.remove("h_wb")?.ndArray else {
+                throw ASRError.missingOutput("h_ts/h_wb")
+            }
+            var out = try await headsFn.run(inputs: ["h_ts": hTS, "h_wb": hWB, "mel": melND, "length": lengthND])
+            guard let ctc = out.remove("ctc_logprobs")?.ndArray else { throw ASRError.missingOutput("ctc_logprobs") }
+            heads = Cohere2Aligner.HeadOutputs(ctcLogProbs: ctc, boundary: out.remove("boundary")?.ndArray)
+        } else if timed != nil {
             guard let ctc = encOut.remove("ctc_logprobs")?.ndArray else { throw ASRError.missingOutput("ctc_logprobs") }
-            return Cohere2Aligner.HeadOutputs(ctcLogProbs: ctc, boundary: encOut.remove("boundary")?.ndArray)
+            heads = Cohere2Aligner.HeadOutputs(ctcLogProbs: ctc, boundary: encOut.remove("boundary")?.ndArray)
         }
         let tEnc = CFAbsoluteTimeGetCurrent()
         // A superseded pass (cancelled while encoding) stops here instead of

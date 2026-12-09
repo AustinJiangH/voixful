@@ -3,7 +3,8 @@
 // `python -m cohere2_convert.alignment reference --model <size>`.
 //
 // Gated like BackendIntegrationTests: VOIXFUL_TEST_MODELS_DIR must hold the
-// `-ts` assets (converted with `--alignment-heads`), and the FLEURS clips come
+// `-v2` assets (converted with `--alignment-heads`; VOIXFUL_COHERE2_TS_ASSETS
+// = "<nano>,<2.0>" names others, e.g. the older `-ts` builds), and the FLEURS clips come
 // from the upstream repos' `tests/audio` in the HF cache. Words are matched in
 // order by text (an LCS), so a word the port transcribes differently is
 // skipped rather than shifting every later comparison. Prints the error
@@ -17,10 +18,14 @@ import VoixfulFullContext
 
 final class Cohere2TimestampFixtureTests: XCTestCase {
 
-    static let assets = [
-        ("cohere-transcribe-2.0-nano-palette8-ts.aimodel", "cohere2-nano-word-times.json"),
-        ("cohere-transcribe-2.0-palette8-ts.aimodel", "cohere2-2.0-word-times.json"),
-    ]
+    static let assets: [(String, String)] = {
+        let names = ProcessInfo.processInfo.environment["VOIXFUL_COHERE2_TS_ASSETS"]?
+            .split(separator: ",").map(String.init) ?? []
+        return [
+            (names.count == 2 ? names[0] : "cohere-transcribe-2.0-nano-v2.aimodel", "cohere2-nano-word-times.json"),
+            (names.count == 2 ? names[1] : "cohere-transcribe-2.0-v2.aimodel", "cohere2-2.0-word-times.json"),
+        ]
+    }()
     static let textOnlyAsset = "cohere-transcribe-2.0-nano-palette8.aimodel"
 
     private func modelsDir() throws -> URL {
@@ -197,7 +202,7 @@ final class Cohere2TimestampFixtureTests: XCTestCase {
         XCTAssertEqual(timed.segments.map(\.text), timed.text.split(separator: " ").map(String.init))
     }
     /// Opt-in benchmark (VOIXFUL_COHERE2_BENCH=1; noisy on a shared machine):
-    /// warm passes of the published (text-only) asset, the -ts asset without
+    /// warm passes of the published (text-only) asset, the timestamp asset without
     /// timestamps and with them, interleaved round-robin; best and median.
     func testBenchmarkTimestampCost() async throws {
         guard ProcessInfo.processInfo.environment["VOIXFUL_COHERE2_BENCH"] == "1" else {

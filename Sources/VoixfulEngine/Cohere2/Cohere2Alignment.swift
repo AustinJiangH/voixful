@@ -27,6 +27,10 @@ import Foundation
 struct Cohere2Aligner: Sendable {
     struct Config: Sendable {
         var functionPrefix = "encode_ts_"
+        /// Split layout: `encode_<F>` also returns the heads' inputs (`h_ts`,
+        /// `h_wb`) and `heads_<F>` lives in this companion asset directory;
+        /// nil = `encode_ts_<F>` (encoder + heads in one function).
+        var companion: String?
         var blankId: Int32
         var vocabSize: Int
         var subsampling = 8
@@ -62,6 +66,13 @@ struct Cohere2Aligner: Sendable {
         }
         var cfg = Config(blankId: Int32(blank), vocabSize: vocab)
         if let p = m["function_prefix"] as? String { cfg.functionPrefix = p }
+        if (m["mode"] as? String) == "split" {
+            guard let c = m["companion"] as? String,
+                  FileManager.default.fileExists(atPath: modelURL.appendingPathComponent(c).path) else {
+                throw ASRError.modelLoadFailed("cohere2_alignment.json: split heads companion missing in \(modelURL.path)")
+            }
+            cfg.companion = c
+        }
         if let s = m["subsampling_factor"] as? Int { cfg.subsampling = s }
         if let w = m["word_boundary_window_frames"] as? Int { cfg.windowFrames = w }
         if let p = m["word_boundary_penalty"] as? Double { cfg.penalty = p }
