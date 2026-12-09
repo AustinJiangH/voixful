@@ -304,6 +304,26 @@ Linear INT8 cuts disk only. See `convert/README.md` for the recipe and `MODEL_CA
 
 ## Performance
 
+### Speed against MLX
+
+Same Mac (M5 Pro, 64 GB), same clips, both on the GPU, model kept loaded. Median
+of 10 warm runs after 2 discarded; time is one full transcription pass, in
+milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
+
+| Model | Clip | Voixful (Core AI) | MLX | Voixful is |
+|---|---|---|---|---|
+| Cohere Transcribe 2 Nano | 10.0 s | **54.9 ms** | 58.6 ms | 6% faster |
+| Cohere Transcribe 2 Nano | 25.7 s | **94.3 ms** | 101.3 ms | 7% faster |
+| Cohere Transcribe 2 (2B) | 10.0 s | **120.2 ms** | 126.8 ms | 5% faster |
+| Cohere Transcribe 2 (2B) | 25.7 s | **191.7 ms** | 228.2 ms | 16% faster |
+
+That is about 270x real time for Nano and 130x for the 2B model on the 25.7 s
+clip. MLX side: `CohereLabs/cohere-transcribe-2.0-nano` and
+`CohereLabs/cohere-transcribe-2.0` through mlx-audio at bf16. Clips: FLEURS
+`en_us` test rows 110 (10.0 s) and 300 (25.7 s). The other backends have not
+had this speed work yet; their rows are added here as each one reaches MLX.
+
+
 Assets must be exported with **coreai-torch ≥ 0.4.1** — 0.4.0-era exports fail
 to load from macOS 27 beta 3 on ("Failed to convert to versioned IR").
 
