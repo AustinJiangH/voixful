@@ -173,29 +173,112 @@ class Cohere2EncoderTSForCoreAI(nn.Module):
 
     def forward(self, mel: torch.Tensor, length: torch.Tensor):
         ck, cv, h_ts, h_wb = self._run_base(mel, length)
-        head = self.head
-        # word timestamp (CTC) head: 1x1 conv == linear over the block output
-        conv = head.word_timestamp_head[str(self.ts_layer)]
-        logits = F.linear(h_ts, conv.weight.squeeze(-1), conv.bias)            # [1,T,V]
-        logprobs = torch.log_softmax(logits.float(), dim=-1)
-        # word boundary head on the spectrogram frames
-        proj = head.projector
-        F_ = self.frames
-        e = proj.encoder_projection(h_wb)[:, :, None] + proj.subframe_embeddings  # [1,T,8,C]
-        e = e.reshape(1, -1, e.shape[-1])
-        if e.shape[1] >= F_:
-            e = e[:, :F_]
-        else:
-            e = torch.cat([e, torch.zeros(1, F_ - e.shape[1], e.shape[2], dtype=e.dtype)], dim=1)
-        x = e.transpose(1, 2) + proj.mel_projection(mel)                        # [1,C,F]
-        m = (self.arF < length.reshape(1)).to(x.dtype).view(1, 1, F_)
-        count = length.reshape(1, 1, 1).to(x.dtype)
-        for blk in head.word_boundary_head.blocks:
-            h = self._masked_group_norm(blk.norm, x, m, count)
-            h = blk.pointwise_conv(blk.activation(blk.conv(h)))
-            x = x + h
-        b = head.word_boundary_head.classifier(x) * m                           # [1,2,F]
-        return ck, cv, logprobs.to(torch.float16), b.transpose(1, 2).float()
+        return (ck, cv) + run_heads(self, mel, length, h_ts, h_wb)
+
+
+def run_heads(w, mel: torch.Tensor, length: torch.Tensor, h_ts: torch.Tensor, h_wb: torch.Tensor):
+    """The two alignment heads on the tapped block outputs (`w`: a TS wrapper
+    with `head`, `ts_layer`, `frames`, `arF`) -> (ctc_logprobs f16, boundary f32)."""
+    head = w.head
+    # word timestamp (CTC) head: 1x1 conv == linear over the block output
+    conv = head.word_timestamp_head[str(w.ts_layer)]
+    logits = F.linear(h_ts, conv.weight.squeeze(-1), conv.bias)                # [1,T,V]
+    logprobs = torch.log_softmax(logits.float(), dim=-1)
+    # word boundary head on the spectrogram frames
+    proj = head.projector
+    F_ = w.frames
+    e = proj.encoder_projection(h_wb)[:, :, None] + proj.subframe_embeddings      # [1,T,8,C]
+    e = e.reshape(1, -1, e.shape[-1])
+    if e.shape[1] >= F_:
+        e = e[:, :F_]
+    else:
+        e = torch.cat([e, torch.zeros(1, F_ - e.shape[1], e.shape[2], dtype=e.dtype)], dim=1)
+    x = e.transpose(1, 2) + proj.mel_projection(mel)                            # [1,C,F]
+    m = (w.arF < length.reshape(1)).to(x.dtype).view(1, 1, F_)
+    count = length.reshape(1, 1, 1).to(x.dtype)
+    for blk in head.word_boundary_head.blocks:
+        h = Cohere2EncoderTSForCoreAI._masked_group_norm(blk.norm, x, m, count)
+        h = blk.pointwise_conv(blk.activation(blk.conv(h)))
+        x = x + h
+    b = head.word_boundary_head.classifier(x) * m                               # [1,2,F]
+    return logprobs.to(torch.float16), b.transpose(1, 2).float()
+
+
+class Cohere2FastEncodeTSFn(nn.Module):
+    """`encode_ts_<F>` on the fast encoder graph (fast_encoder.py): the window's
+    `Cohere2FastEncodeFn` built with `taps=(word_timestamp_layer,
+    word_boundary_layer)` returns those block outputs explicitly — no norm
+    monkey-patching — and the heads run on them in fp32 (as upstream)."""
+
+    def __init__(self, fn, model: nn.Module):
+        super().__init__()
+        cfg = model.config.alignment_head_config
+        self.ts_layer = cfg.word_timestamp_layer
+        self.wb_layer = cfg.word_boundary_layer
+        assert fn.taps == (self.ts_layer, self.wb_layer), fn.taps
+        self.fn = fn
+        self.head = model.alignment_head
+        self.frames = fn.frames
+        self.n_mels = fn.n_mels
+        self.register_buffer("arF", torch.arange(fn.frames, dtype=torch.int32))
+
+    def forward(self, mel: torch.Tensor, length: torch.Tensor):
+        ck, cv, h_ts, h_wb = self.fn(mel, length)
+        return (ck, cv) + run_heads(self, mel, length, h_ts, h_wb)
+
+
+HEADS_PREFIX = "heads_"
+HEADS_COMPANION = "timestamps.aimodel"
+
+
+class Cohere2HeadsFn(nn.Module):
+    """The alignment heads alone for one window, `heads_<F>`, in the
+    `timestamps.aimodel` companion: the asset's `encode_<F>` returns the two
+    tapped block outputs (h_ts, h_wb [1, T, hidden] f16) next to cross_k /
+    cross_v, so word timestamps cost one small extra dispatch and the asset
+    carries no second copy of the encoder graph per window.
+
+      (h_ts, h_wb [1,T,hidden] f16, mel [1,128,F] f32, length [1] i32)
+        -> ctc_logprobs [1,T,V] f16, boundary [1,F,2] f32"""
+
+    def __init__(self, model: nn.Module, frames: int):
+        super().__init__()
+        from .models import enc_frames
+
+        cfg = model.config.alignment_head_config
+        self.ts_layer = cfg.word_timestamp_layer
+        self.wb_layer = cfg.word_boundary_layer
+        self.head = model.alignment_head
+        self.frames = frames
+        self.T = enc_frames(frames)
+        self.hidden = model.config.encoder_config.hidden_size
+        self.n_mels = model.config.encoder_config.num_mel_bins
+        self.register_buffer("arF", torch.arange(frames, dtype=torch.int32))
+
+    def forward(self, h_ts, h_wb, mel, length):
+        return run_heads(self, mel, length, h_ts.float(), h_wb.float())
+
+
+def build_heads_companion(model: nn.Module, windows: list[int], out: Path) -> list[str]:
+    """Write `timestamps.aimodel` (heads_<F> for every window) at `out`."""
+    import coreai_torch
+
+    conv = coreai_torch.TorchConverter()
+    names = []
+    for w in windows:
+        fn = Cohere2HeadsFn(model, w).eval()
+        h = torch.zeros(1, fn.T, fn.hidden, dtype=torch.float16)
+        args = (h, h.clone(), torch.zeros(1, fn.n_mels, w), torch.tensor([w], dtype=torch.int32))
+        ep = torch.export.export(fn, args=args).run_decompositions(coreai_torch.get_decomp_table())
+        conv.add_exported_program(ep, entrypoint_name=f"{HEADS_PREFIX}{w}",
+                                  input_names=["h_ts", "h_wb", "mel", "length"],
+                                  output_names=["ctc_logprobs", "boundary"])
+        names.append(f"{HEADS_PREFIX}{w}")
+    prog = conv.to_coreai()
+    if hasattr(prog, "optimize"):
+        prog.optimize()
+    prog.save_asset(out)
+    return names
 
 
 class AlignmentHeadsHandle(nn.Module):
@@ -251,7 +334,8 @@ def add_timestamp_functions(converter, encoders: dict, model: nn.Module) -> list
     return names
 
 
-def write_alignment_sidecars(output_path: Path, model: nn.Module, processor, heads_quantize: str) -> None:
+def write_alignment_sidecars(output_path: Path, model: nn.Module, processor, heads_quantize: str,
+                             split: bool = False) -> None:
     """`alignment_tokenizer.json` (upstream's, verbatim) + `cohere2_alignment.json`
     (what the Swift aligner needs); their presence is what turns timestamps on."""
     src = Path(processor.alignment_tokenizer.name_or_path)
@@ -270,7 +354,9 @@ def write_alignment_sidecars(output_path: Path, model: nn.Module, processor, hea
     blank = processor.alignment_tokenizer.convert_tokens_to_ids(processor.word_start_token)
     (output_path / "cohere2_alignment.json").write_text(json.dumps({
         "format": 1,
-        "function_prefix": ALIGN_PREFIX,
+        "function_prefix": HEADS_PREFIX if split else ALIGN_PREFIX,
+        # split: encode_<F> returns h_ts / h_wb and heads_<F> lives in the companion
+        **({"mode": "split", "companion": HEADS_COMPANION} if split else {}),
         "tokenizer": "alignment_tokenizer.json",
         "vocab_size": cfg.vocab_size,
         "blank_id": blank,

@@ -165,10 +165,12 @@ class Cohere2FastEncodeFn(nn.Module):
     """One window of the fast encoder: (mel [1,128,F] f32, length [1] i32)
     -> (cross_k, cross_v [L, H, t_max, D] f16[, block taps...]).
 
-    `taps`: encoder block indices whose outputs are returned after cross_k /
-    cross_v (fp32), in the given order — the alignment heads' inputs."""
+    `taps`: encoder block indices whose outputs [1, T, hidden] are returned
+    after cross_k / cross_v, in the given order — the alignment heads' inputs
+    (`tap_dtype`: fp32 for an in-graph head, fp16 as function outputs)."""
 
-    def __init__(self, core: Cohere2FastEncoderCore, frames: int, t_max: int, taps: tuple[int, ...] = ()):
+    def __init__(self, core: Cohere2FastEncoderCore, frames: int, t_max: int, taps: tuple[int, ...] = (),
+                 tap_dtype: torch.dtype = torch.float32):
         super().__init__()
         self.core = core
         self.frames = frames
@@ -176,6 +178,7 @@ class Cohere2FastEncodeFn(nn.Module):
         self.T = enc_frames(frames, core.factor)
         self.t_max = t_max
         self.taps = tuple(taps)
+        self.tap_dtype = tap_dtype
         assert self.T <= t_max
         cos, sin = _rope_tables(core.rope_theta, core.e_hd, self.T)
         half = core.e_hd // 2
@@ -232,7 +235,7 @@ class Cohere2FastEncodeFn(nn.Module):
             ck = torch.cat([ck, pad], dim=2)
             cv = torch.cat([cv, pad], dim=2)
         outs = (ck.to(KV_CACHE_DTYPE), cv.to(KV_CACHE_DTYPE))
-        return outs + tuple(tapped[i].float() for i in self.taps)
+        return outs + tuple(tapped[i].to(self.tap_dtype) for i in self.taps)
 
 
 def build_core(model: nn.Module, dtype: str = "float16") -> Cohere2FastEncoderCore:
