@@ -27,7 +27,18 @@
 //       -> logits[1,1,vocab], k_cache_out, v_cache_out
 //
 // Both functions are stateless — the host owns the self-attention KV cache and
-// builds the causal mask (mirroring Cohere's legacy `decode_step`). Whisper
+// builds the causal mask (mirroring Cohere's legacy `decode_step`).
+//
+// v2 assets (convert/whisper `--graph v2`, see whisper_convert/fast.py) replace
+// the pair with
+//   whisper_encode_kv(input_features) -> cross_k, cross_v [L,H,1500,D] f16
+//       (the encoder AND every decoder layer's cross-attention K/V, once)
+//   whisper_decode_k<K>(toks[K], nforced, pos, cross_k, cross_v,
+//                       k_cache, v_cache [L,H,M,D] f16) -> tokens[K], new_k, new_v
+//       (K greedy steps per dispatch, the greedy rule in-graph; the forced
+//       prompt shares the first dispatch). See `decodeUnrolled`.
+// The engine picks the v2 path when both functions exist; 0.x assets keep the
+// one-step path. Whisper
 // cross-attention needs no mask: the encoder always sees the full 30 s window,
 // so every one of the 1500 encoder frames is valid.
 
@@ -43,6 +54,12 @@ public actor WhisperEngine {
     private let tokenizer: WhisperTokenizer
     private let mel: WhisperMel
     private let cfg: Config
+    /// v2 assets: steps per `whisper_decode_k<K>` dispatch (nil = 0.x one-step path).
+    private let unroll: Int?
+    static let encodeKVName = "whisper_encode_kv"
+    static let decodeUnrolledPrefix = "whisper_decode_k"
+    /// v2 prompt prefill `whisper_prefill_p<P>k<K>` (P = prompt length), when present.
+    private let prefillName: String?
 
     /// Architecture constants + special token ids, read from the asset's
     /// `whisper.json` so a model-size swap (base/small/large-v3) needs no code
@@ -68,6 +85,8 @@ public actor WhisperEngine {
         let langToken: Int32    // <|en|> (or the requested locale's language)
         let specialStart: Int   // first special-token id (tokenizer skips >= this)
         let isMultilingual: Bool // false for English-only (`.en`) checkpoints
+        let languages: [String: Int]
+        let englishDefault: Int
     }
 
     private static let maskNeg: Float = -1e9
@@ -98,9 +117,14 @@ public actor WhisperEngine {
         }
 
         let names = try ModelBackend.assetFunctions(modelURL: modelURL).names
-        guard names.contains("whisper_encode") else { throw ASRError.missingFunction("whisper_encode") }
-        guard names.contains("whisper_decode") else { throw ASRError.missingFunction("whisper_decode") }
+        self.unroll = Self.pickUnroll(names)
+        if unroll == nil {
+            guard names.contains("whisper_encode") else { throw ASRError.missingFunction("whisper_encode") }
+            guard names.contains("whisper_decode") else { throw ASRError.missingFunction("whisper_decode") }
+        }
         self.available = names
+        let pLen = cfg.isMultilingual ? 4 : 2
+        self.prefillName = unroll.map { "whisper_prefill_p\(pLen)k\($0)" }.flatMap { names.contains($0) ? $0 : nil }
 
         let tokenizer = try WhisperTokenizer(
             tokensURL: modelURL.appendingPathComponent("tokens.txt"),
@@ -173,7 +197,7 @@ public actor WhisperEngine {
             maxCacheLen: maxCacheLen, sot: Int32(sot), eot: Int32(eot),
             transcribe: Int32(transcribe), noTimestamps: Int32(noTimestamps),
             langToken: Int32(langToken), specialStart: specialStart,
-            isMultilingual: isMultilingual)
+            isMultilingual: isMultilingual, languages: langs, englishDefault: englishDefault)
     }
 
     /// The forced decoder prompt fed to prime the KV cache (consumed, never
@@ -194,6 +218,16 @@ public actor WhisperEngine {
         isMultilingual
             ? [sot, langToken, transcribe, noTimestamps]
             : [sot, noTimestamps]
+    }
+
+    /// The v2 decoder's K: the largest `whisper_decode_k<K>` when
+    /// `whisper_encode_kv` is also present, else nil (0.x asset).
+    static func pickUnroll(_ names: Set<String>) -> Int? {
+        guard names.contains(encodeKVName) else { return nil }
+        return names.compactMap { n -> Int? in
+            guard n.hasPrefix(decodeUnrolledPrefix) else { return nil }
+            return Int(n.dropFirst(decodeUnrolledPrefix.count))
+        }.filter { $0 > 0 }.max()
     }
 
     /// Load (and cache) a function by name — lazy so weight materialization is
@@ -218,7 +252,9 @@ public actor WhisperEngine {
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         let model = self.model
-        for name in ["whisper_encode", "whisper_decode"]
+        let names = unroll.map { [Self.encodeKVName, "\(Self.decodeUnrolledPrefix)\($0)"] + (prefillName.map { [$0] } ?? []) }
+            ?? ["whisper_encode", "whisper_decode"]
+        for name in names
         where available.contains(name) && loaded[name] == nil && pending[name] == nil {
             pending[name] = Task.detached(priority: .userInitiated) {  // on the path to the next pass (utility is I/O-throttled in a background host)
                 (try? model.loadFunction(named: name)) ?? nil
@@ -235,10 +271,21 @@ public actor WhisperEngine {
     private let transcribeGate = SerialGate()
 
     public func transcribe(audio: [Float]) async throws -> Transcript {
-        try await transcribeGate.withLock { try await transcribeLocked(audio: audio) }
+        try await transcribeGate.withLock { try await transcribeLocked(audio: audio, langToken: cfg.langToken) }
     }
 
-    private func transcribeLocked(audio: [Float]) async throws -> Transcript {
+    /// Transcribe with an explicit Whisper language code (`"de"`, `"ja"`, …) in
+    /// the prompt instead of the engine's default `<|en|>` — multilingual
+    /// checkpoints only (`.en` ones ignore it); unknown codes fall back to
+    /// English. Not wired to the transcriber's locale (the Whisper façade
+    /// advertises en-US); parity tooling uses it.
+    public func transcribe(audio: [Float], language: String) async throws -> Transcript {
+        let token = Int32(Self.resolveLangToken(
+            langs: cfg.languages, lang: language, englishDefault: cfg.englishDefault, eot: Int(cfg.eot)))
+        return try await transcribeGate.withLock { try await transcribeLocked(audio: audio, langToken: token) }
+    }
+
+    private func transcribeLocked(audio: [Float], langToken: Int32) async throws -> Transcript {
         let t0 = CFAbsoluteTimeGetCurrent()
 
         // Mel -> fixed [1, nMels, melFrames] (30 s window, pad/trim in-front-end).
@@ -251,6 +298,29 @@ public actor WhisperEngine {
             }
         }
         let tMel = CFAbsoluteTimeGetCurrent()
+
+        if let k = unroll {
+            let encode = try await fn(Self.encodeKVName)
+            try Task.checkCancellation()
+            var out = try await encode.run(inputs: ["input_features": melND], states: InferenceFunction.MutableViews())
+            guard let crossK = out.remove("cross_k")?.ndArray, let crossV = out.remove("cross_v")?.ndArray else {
+                throw ASRError.missingOutput("cross_k/cross_v")
+            }
+            let tEnc = CFAbsoluteTimeGetCurrent()
+            try Task.checkCancellation()
+            let prefill: InferenceFunction? = if let prefillName { try await fn(prefillName) } else { nil }
+            let emitted = try await decodeUnrolled(
+                try await fn("\(Self.decodeUnrolledPrefix)\(k)"), k: k, prefill: prefill,
+                crossK: crossK, crossV: crossV, langToken: langToken)
+            if Self.traceDecode {
+                let tDec = CFAbsoluteTimeGetCurrent()
+                FileHandle.standardError.write(Data(String(
+                    format: "[whisper/timing] audio=%.1fs | mel=%.1fms encode=%.1fms decode=%.1fms (%d tokens, k=%d)\n",
+                    Double(audio.count) / 16_000, (tMel - t0) * 1000, (tEnc - tMel) * 1000,
+                    (tDec - tEnc) * 1000, emitted.count, k).utf8))
+            }
+            return Transcript(text: tokenizer.decode(emitted), segments: [], language: nil)
+        }
 
         // Encode once -> [1, tEnc, dModel].
         let encode = try await fn("whisper_encode")
@@ -266,7 +336,7 @@ public actor WhisperEngine {
         // decoding and holding the gate in front of the pass that replaced it.
         try Task.checkCancellation()
 
-        let emitted = try await decode(step: try await fn("whisper_decode"), enc: enc)
+        let emitted = try await decode(step: try await fn("whisper_decode"), enc: enc, langToken: langToken)
         if Self.traceDecode {
             let tDec = CFAbsoluteTimeGetCurrent()
             let line = String(
@@ -283,7 +353,7 @@ public actor WhisperEngine {
     /// Primed with the checkpoint's forced prefix (see `buildPrefix`): those
     /// tokens are fed to fill the cache but produce no text; generation then
     /// continues from the last prefix token until EOT.
-    private func decode(step decodeFn: InferenceFunction, enc: NDArray) async throws -> [Int32] {
+    private func decode(step decodeFn: InferenceFunction, enc: NDArray, langToken: Int32) async throws -> [Int32] {
         let cacheShape = [cfg.nLayers, 1, cfg.nHeads, cfg.maxCacheLen, cfg.headDim]
         var kCache = NDArray(shape: cacheShape, scalarType: .float32)
         var vCache = NDArray(shape: cacheShape, scalarType: .float32)
@@ -297,7 +367,7 @@ public actor WhisperEngine {
         // The forced prefix: consumed to prime the cache, never emitted. Built
         // from the checkpoint's family (`.en` checkpoints omit language + task).
         let prefix: [Int32] = Self.buildPrefix(
-            sot: cfg.sot, langToken: cfg.langToken, transcribe: cfg.transcribe,
+            sot: cfg.sot, langToken: langToken, transcribe: cfg.transcribe,
             noTimestamps: cfg.noTimestamps, isMultilingual: cfg.isMultilingual)
 
         var emitted: [Int32] = []
@@ -354,6 +424,123 @@ public actor WhisperEngine {
                 + "transcript is likely TRUNCATED (30 s chunk exceeds the token budget).\n").utf8))
         }
         return emitted
+    }
+
+    /// v2 decode: K greedy steps per `whisper_decode_k<K>` dispatch. The fp16
+    /// self-attention cache [L,H,M,D] lives on the host; each dispatch reads
+    /// rows < pos and returns its K new rows, copied in at pos. Step j feeds the
+    /// known token for position pos + j while there is one (the forced prompt)
+    /// and its own previous choice otherwise, so the prompt and the first
+    /// generated tokens share a dispatch. Same prompt, greedy rule and position
+    /// cap as `decode` (tokens[j] predicts position pos + j + 1; the last one
+    /// emitted is predicted at position M - 1).
+    private func decodeUnrolled(
+        _ decodeFn: InferenceFunction, k: Int, prefill: InferenceFunction?, crossK: NDArray, crossV: NDArray,
+        langToken: Int32
+    ) async throws -> [Int32] {
+        let m = cfg.maxCacheLen
+        let shape = [cfg.nLayers, cfg.nHeads, m, cfg.headDim]
+        var kCache = NDArray(shape: shape, scalarType: .float16)
+        var vCache = NDArray(shape: shape, scalarType: .float16)
+        kCache.zeroFloat16()
+        vCache.zeroFloat16()
+        var seq = Self.buildPrefix(
+            sot: cfg.sot, langToken: langToken, transcribe: cfg.transcribe,
+            noTimestamps: cfg.noTimestamps, isMultilingual: cfg.isMultilingual)
+        var emitted: [Int32] = []
+        var toksND = NDArray(shape: [k], scalarType: .int32)
+        var nfND = NDArray(shape: [1], scalarType: .int32)
+        var posND = NDArray(shape: [1], scalarType: .int32)
+        var pos = 0
+        let planes = cfg.nLayers * cfg.nHeads
+        // Prefill (`whisper_prefill_p<P>k<K>`): the prompt in one parallel pass
+        // plus K steps; K + 1 tokens and the cache rows for positions 0 ..< P + K.
+        if let prefill, seq.count + k <= m {
+            var promptND = NDArray(shape: [seq.count], scalarType: .int32)
+            var pv = promptND.mutableView(as: Int32.self)
+            pv.withUnsafeMutablePointer { p, _, _ in for (j, t) in seq.enumerated() { p[j] = t } }
+            var out = try await prefill.run(
+                inputs: ["toks": promptND, "cross_k": crossK, "cross_v": crossV],
+                states: InferenceFunction.MutableViews())
+            guard let tokens = out.remove("tokens")?.ndArray,
+                  let newK = out.remove("new_k")?.ndArray,
+                  let newV = out.remove("new_v")?.ndArray else {
+                throw ASRError.missingOutput("prefill tokens/new_k/new_v")
+            }
+            let rows = newK.shape[2]
+            Self.writeRows(newK, into: &kCache, at: 0, rows: rows, k: rows, planes: planes,
+                           headDim: cfg.headDim, seqLen: m)
+            Self.writeRows(newV, into: &vCache, at: 0, rows: rows, k: rows, planes: planes,
+                           headDim: cfg.headDim, seqLen: m)
+            let n = tokens.shape[0]
+            let produced: [Int32] = tokens.view(as: Int32.self).withUnsafePointer { p, _, _ in (0..<n).map { p[$0] } }
+            if Self.traceDecode {
+                FileHandle.standardError.write(Data("[whisper] prefill tokens=\(produced)\n".utf8))
+            }
+            // produced[j] is predicted at position P - 1 + j; the last one is the
+            // next dispatch's input (its row is not cached yet).
+            for t in produced {
+                if t == cfg.eot { return emitted }
+                seq.append(t)
+                emitted.append(t)
+            }
+            pos = rows
+        }
+        while pos < m {
+            try Task.checkCancellation()
+            let nf = min(seq.count - pos, k)
+            var tv = toksND.mutableView(as: Int32.self)
+            tv.withUnsafeMutablePointer { p, _, _ in for j in 0..<k { p[j] = j < nf ? seq[pos + j] : 0 } }
+            nfND.setInt32(at: 0, to: Int32(nf))
+            posND.setInt32(at: 0, to: Int32(pos))
+            var out = try await decodeFn.run(
+                inputs: ["toks": toksND, "nforced": nfND, "pos": posND, "cross_k": crossK, "cross_v": crossV,
+                         "k_cache": kCache, "v_cache": vCache],
+                states: InferenceFunction.MutableViews())
+            guard let tokens = out.remove("tokens")?.ndArray,
+                  let newK = out.remove("new_k")?.ndArray,
+                  let newV = out.remove("new_v")?.ndArray else {
+                throw ASRError.missingOutput("tokens/new_k/new_v")
+            }
+            let rows = min(k, m - pos)
+            Self.writeRows(newK, into: &kCache, at: pos, rows: rows, k: k, planes: planes,
+                           headDim: cfg.headDim, seqLen: m)
+            Self.writeRows(newV, into: &vCache, at: pos, rows: rows, k: k, planes: planes,
+                           headDim: cfg.headDim, seqLen: m)
+            let produced: [Int32] = tokens.view(as: Int32.self).withUnsafePointer { p, _, _ in (0..<k).map { p[$0] } }
+            if Self.traceDecode {
+                FileHandle.standardError.write(Data("[whisper] pos=\(pos) nf=\(nf) tokens=\(produced)\n".utf8))
+            }
+            // Generated tokens start where the known sequence ends (j = nf - 1).
+            if pos + nf == seq.count {
+                for j in (nf - 1)..<k {
+                    if pos + j >= m { return emitted }
+                    let t = produced[j]
+                    if t == cfg.eot { return emitted }
+                    seq.append(t)
+                    emitted.append(t)
+                }
+            }
+            pos += k
+        }
+        FileHandle.standardError.write(Data((
+            "[whisper] warning: hit the \(m)-token decode limit without EOT — "
+            + "transcript is likely TRUNCATED (30 s chunk exceeds the token budget).\n").utf8))
+        return emitted
+    }
+
+    /// Copy `rows` new fp16 cache rows ([L·H, K, D]) into the cache ([L·H, S, D]) at `pos`.
+    static func writeRows(_ src: NDArray, into dst: inout NDArray, at pos: Int, rows: Int, k: Int,
+                          planes: Int, headDim: Int, seqLen: Int) {
+        let rowBytes = headDim * 2
+        src.rawView().withUnsafeBytes { sp, _, _ in
+            dst.mutableRawView().withUnsafeMutableBytes { dp, _, _ in
+                for plane in 0..<planes {
+                    (dp + (plane * seqLen + pos) * rowBytes).copyMemory(
+                        from: sp + plane * k * rowBytes, byteCount: rows * rowBytes)
+                }
+            }
+        }
     }
 
     /// Argmax over the text/byte token range `[0, specialStart)` — excludes all

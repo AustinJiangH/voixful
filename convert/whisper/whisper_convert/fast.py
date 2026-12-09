@@ -1,0 +1,284 @@
+"""Whisper v2 graphs: `whisper_encode_kv` + `whisper_decode_k<K>`.
+
+The 0.x assets (`whisper_encode` + `whisper_decode`, models.py) run one
+decoder step per dispatch with the fp32 self-attention cache passed in and out
+and the cross-attention K/V recomputed from the encoder output in every layer
+at every step. The v2 graphs follow the Cohere Transcribe 2 recipe
+(convert/cohere-transcribe-2/README.md):
+
+  whisper_encode_kv(input_features [1, n_mels, 3000] f32)
+      -> cross_k, cross_v [L, H, 1500, D] f16
+     the encoder plus every decoder layer's cross-attention K/V projection, once
+     per pass (one fused Linear for all layers);
+
+  whisper_decode_k<K>(toks [K] i32, nforced [1] i32, pos [1] i32,
+                      cross_k, cross_v [L, H, 1500, D] f16,
+                      k_cache, v_cache [L, H, M, D] f16)
+      -> tokens [K] i32, new_k, new_v [L, H, K, D] f16
+     K greedy steps per dispatch. Step j runs position pos + j on toks[j] while
+     j < nforced (the forced prompt) and on step j-1's in-graph choice
+     otherwise; tokens[j] is the choice after step j. The caches are read-only
+     inputs (rows < pos are valid); the K new rows come back for the host to
+     copy in at pos.
+
+The greedy rule is the 0.x engine's, in-graph: the best text token
+(ids < eot) unless the <|endoftext|> logit is at least as large, then eot.
+
+Both graphs use fused q/k/v Linears, `F.scaled_dot_product_attention` (Core
+AI's composite SDPA) and fp16 activations; LayerNorm is a single core op.
+"""
+
+from __future__ import annotations
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+KV_DTYPE = torch.float16
+def _cat_linear(linears: list[nn.Linear]) -> nn.Linear:
+    w = torch.cat([l.weight.detach() for l in linears], 0)
+    out = nn.Linear(w.shape[1], w.shape[0], bias=True)
+    out.weight.data.copy_(w)
+    out.bias.data.copy_(torch.cat([
+        l.bias.detach() if l.bias is not None else torch.zeros(l.weight.shape[0]) for l in linears]))
+    return out
+
+
+class _EncLayer(nn.Module):
+    def __init__(self, layer: nn.Module):
+        super().__init__()
+        a = layer.self_attn
+        self.H, self.D = a.num_heads, a.head_dim
+        self.ln1 = layer.self_attn_layer_norm
+        self.qkv = _cat_linear([a.q_proj, a.k_proj, a.v_proj])
+        self.out = a.out_proj
+        self.ln2 = layer.final_layer_norm
+        self.fc1, self.fc2 = layer.fc1, layer.fc2
+
+    def forward(self, h):
+        T, H, D = h.shape[1], self.H, self.D
+        x = self.qkv(self.ln1(h)).view(1, T, 3 * H, D).transpose(1, 2)
+        o = F.scaled_dot_product_attention(x[:, :H], x[:, H:2 * H], x[:, 2 * H:], scale=D ** -0.5)
+        h = h + self.out(o.transpose(1, 2).reshape(1, T, H * D))
+        return h + self.fc2(F.gelu(self.fc1(self.ln2(h))))
+
+
+class WhisperEncodeKV(nn.Module):
+    """input_features [1, n_mels, 3000] f32 -> cross_k, cross_v [L, H, T, D] f16."""
+
+    def __init__(self, model: nn.Module):
+        super().__init__()
+        enc, dec = model.model.encoder, model.model.decoder
+        self.conv1, self.conv2 = enc.conv1, enc.conv2
+        self.register_buffer("pos", enc.embed_positions.weight.detach().clone())
+        self.layers = nn.ModuleList([_EncLayer(l) for l in enc.layers])
+        self.ln = enc.layer_norm
+        cross = [l.encoder_attn for l in dec.layers]
+        self.L = len(cross)
+        self.H, self.D = cross[0].num_heads, cross[0].head_dim
+        # [K_0 .. K_{L-1} | V_0 .. V_{L-1}] (k_proj has no bias)
+        self.cross_kv = _cat_linear([c.k_proj for c in cross] + [c.v_proj for c in cross])
+
+    def forward(self, input_features):
+        dt = self.pos.dtype
+        x = F.gelu(self.conv1(input_features.to(dt)))
+        x = F.gelu(self.conv2(x)).transpose(1, 2)                       # [1,T,d]
+        h = x + self.pos
+        for layer in self.layers:
+            h = layer(h)
+        e = self.ln(h)
+        T, L, H, D = e.shape[1], self.L, self.H, self.D
+        kv = self.cross_kv(e).view(T, 2 * L, H, D).permute(1, 2, 0, 3)   # [2L,H,T,D]
+        return kv[:L].to(KV_DTYPE), kv[L:].to(KV_DTYPE)
+
+
+class WhisperDecodeK(nn.Module):
+    """K greedy decoder steps per dispatch (see the module docstring)."""
+
+    def __init__(self, model: nn.Module, k: int, max_cache: int, eot: int, t_enc: int):
+        super().__init__()
+        dec = model.model.decoder
+        self.embed = dec.embed_tokens
+        self.register_buffer("pos_table", dec.embed_positions.weight.detach().clone())
+        self.ln_f = dec.layer_norm
+        a0 = dec.layers[0].self_attn
+        self.L, self.H, self.D = len(dec.layers), a0.num_heads, a0.head_dim
+        self.k, self.M, self.eot, self.t_enc = k, max_cache, eot, t_enc
+        self.ln1 = nn.ModuleList([l.self_attn_layer_norm for l in dec.layers])
+        self.qkv = nn.ModuleList([_cat_linear([l.self_attn.q_proj, l.self_attn.k_proj, l.self_attn.v_proj])
+                                  for l in dec.layers])
+        self.o = nn.ModuleList([l.self_attn.out_proj for l in dec.layers])
+        self.ln2 = nn.ModuleList([l.encoder_attn_layer_norm for l in dec.layers])
+        self.cq = nn.ModuleList([l.encoder_attn.q_proj for l in dec.layers])
+        self.co = nn.ModuleList([l.encoder_attn.out_proj for l in dec.layers])
+        self.ln3 = nn.ModuleList([l.final_layer_norm for l in dec.layers])
+        self.fc1 = nn.ModuleList([l.fc1 for l in dec.layers])
+        self.fc2 = nn.ModuleList([l.fc2 for l in dec.layers])
+        # the tied output projection as its own Linear, so --dec-quantize covers it
+        # (the embedding gather keeps the float table)
+        self.lm_head = nn.Linear(self.embed.weight.shape[1], self.embed.weight.shape[0], bias=False)
+        self.lm_head.weight.data.copy_(self.embed.weight.detach())
+        self.register_buffer("arangeM", torch.arange(max_cache, dtype=torch.int32))
+        self.register_buffer("arangeK", torch.arange(k, dtype=torch.int32))
+
+    def _greedy(self, x):
+        """[1, d] -> [1] int64: the best text token unless eot scores at least as high."""
+        logits = self.lm_head(self.ln_f(x)).float()                             # [1, vocab]
+        text = logits[:, :self.eot]
+        best = torch.argmax(text, dim=-1)
+        best_v = torch.amax(text, dim=-1)
+        return torch.where(logits[:, self.eot] >= best_v, torch.full_like(best, self.eot), best)
+
+    def forward(self, toks, nforced, pos, cross_k, cross_v, k_cache, v_cache):
+        # Written for a small op count (the decode is CPU-encode bound: every op
+        # costs ~9 us of CPU encode on the GPU path): activations stay 2-D [1, d] so each Linear is
+        # one addmm, per-layer cache / cross views are hoisted out of the step
+        # loop, and each layer keeps one running concatenation of its new rows.
+        K, H, D = self.k, self.H, self.D
+        hidden = H * D
+        scale = D ** -0.5
+        cache_ok = (self.arangeM < pos.reshape(1)).view(1, 1, 1, self.M)
+        forced = self.arangeK < nforced.reshape(1)
+        kc = [k_cache[li].unsqueeze(0) for li in range(self.L)]                # [1,H,M,D]
+        vc = [v_cache[li].unsqueeze(0) for li in range(self.L)]
+        ck = [cross_k[li].unsqueeze(0) for li in range(self.L)]
+        cv = [cross_v[li].unsqueeze(0) for li in range(self.L)]
+        new_k: list = [None] * self.L                                          # [1,H,j+1,D]
+        new_v: list = [None] * self.L
+        outs = []
+        prev = toks[0:1].to(torch.int64)
+        for j in range(K):
+            tok = toks[0:1].to(torch.int64) if j == 0 else torch.where(
+                forced[j:j + 1], toks[j:j + 1].to(torch.int64), prev)
+            p = pos.to(torch.int64).reshape(1) + j
+            x = self.embed(tok) + F.embedding(p, self.pos_table)                # [1,d]
+            mask = torch.cat([cache_ok, torch.ones(1, 1, 1, j + 1, dtype=torch.bool)], dim=-1)
+            for li in range(self.L):
+                qkv = self.qkv[li](self.ln1[li](x)).view(1, 3 * H, 1, D)
+                k, v = qkv[:, H:2 * H], qkv[:, 2 * H:]
+                new_k[li] = k if j == 0 else torch.cat([new_k[li], k], dim=2)
+                new_v[li] = v if j == 0 else torch.cat([new_v[li], v], dim=2)
+                kl = torch.cat([kc[li], new_k[li]], dim=2)
+                vl = torch.cat([vc[li], new_v[li]], dim=2)
+                o = F.scaled_dot_product_attention(qkv[:, :H], kl, vl, attn_mask=mask, scale=scale)
+                x = x + self.o[li](o.view(1, hidden))
+                q = self.cq[li](self.ln2[li](x)).view(1, H, 1, D)
+                o = F.scaled_dot_product_attention(q, ck[li], cv[li], scale=scale)
+                x = x + self.co[li](o.view(1, hidden))
+                x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+            prev = self._greedy(x)
+            outs.append(prev)
+        tokens = torch.cat(outs).to(torch.int32)
+        nk = torch.cat(new_k, dim=0)                                            # [L,H,K,D]
+        nv = torch.cat(new_v, dim=0)
+        return tokens, nk, nv
+
+
+class WhisperPrefillK(WhisperDecodeK):
+    """The first dispatch of a pass, `whisper_prefill_p<P>k<K>`: the P-token
+    forced prompt in ONE parallel pass (causal self-attention), then K greedy
+    steps — the prompt costs about one step instead of P.
+
+    (toks [P] i32, cross_k, cross_v [L,H,T,D] f16)
+        -> tokens [K+1] i32, new_k, new_v [L,H,P+K,D] f16
+
+    tokens[0] is the choice after the prompt (position P), tokens[j+1] the
+    choice after step j (position P + j on tokens[j]); new_k / new_v are the
+    cache rows for positions 0 .. P+K-1."""
+
+    def __init__(self, model, p: int, k: int, max_cache: int, eot: int, t_enc: int):
+        super().__init__(model, k, max_cache, eot, t_enc)
+        self.p = p
+        self.register_buffer("causal", torch.ones(p, p, dtype=torch.bool).tril().view(1, 1, p, p))
+
+    def forward(self, toks, cross_k, cross_v):
+        P, K, H, D = self.p, self.k, self.H, self.D
+        hidden = H * D
+        scale = D ** -0.5
+        ck = [cross_k[li].unsqueeze(0) for li in range(self.L)]
+        cv = [cross_v[li].unsqueeze(0) for li in range(self.L)]
+        rows_k, rows_v = [None] * self.L, [None] * self.L
+        x = self.embed(toks.to(torch.int64)) + self.pos_table[:P]                # [P,d]
+        for li in range(self.L):
+            qkv = self.qkv[li](self.ln1[li](x)).view(P, 3 * H, D).transpose(0, 1).unsqueeze(0)   # [1,3H,P,D]
+            rows_k[li], rows_v[li] = qkv[:, H:2 * H], qkv[:, 2 * H:]
+            o = F.scaled_dot_product_attention(qkv[:, :H], rows_k[li], rows_v[li], attn_mask=self.causal,
+                                               scale=scale)
+            x = x + self.o[li](o.squeeze(0).transpose(0, 1).reshape(P, hidden))
+            q = self.cq[li](self.ln2[li](x)).view(P, H, D).transpose(0, 1).unsqueeze(0)
+            o = F.scaled_dot_product_attention(q, ck[li], cv[li], scale=scale)
+            x = x + self.co[li](o.squeeze(0).transpose(0, 1).reshape(P, hidden))
+            x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+        prev = self._greedy(x[P - 1:P])
+        outs = [prev]
+        for j in range(K):
+            x = self.embed(prev) + self.pos_table[P + j:P + j + 1]
+            for li in range(self.L):
+                qkv = self.qkv[li](self.ln1[li](x)).view(1, 3 * H, 1, D)
+                rows_k[li] = torch.cat([rows_k[li], qkv[:, H:2 * H]], dim=2)
+                rows_v[li] = torch.cat([rows_v[li], qkv[:, 2 * H:]], dim=2)
+                o = F.scaled_dot_product_attention(qkv[:, :H], rows_k[li], rows_v[li], scale=scale)
+                x = x + self.o[li](o.view(1, hidden))
+                q = self.cq[li](self.ln2[li](x)).view(1, H, 1, D)
+                o = F.scaled_dot_product_attention(q, ck[li], cv[li], scale=scale)
+                x = x + self.co[li](o.view(1, hidden))
+                x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+            prev = self._greedy(x)
+            outs.append(prev)
+        tokens = torch.cat(outs).to(torch.int32)
+        return tokens, torch.cat(rows_k, dim=0).to(KV_DTYPE), torch.cat(rows_v, dim=0).to(KV_DTYPE)
+
+
+def prefill_example(m: WhisperPrefillK):
+    cross = (m.L, m.H, m.t_enc, m.D)
+    return (torch.zeros(m.p, dtype=torch.int32), torch.zeros(cross, dtype=KV_DTYPE),
+            torch.zeros(cross, dtype=KV_DTYPE))
+
+
+PREFILL_INPUTS = ["toks", "cross_k", "cross_v"]
+
+
+def quantize_int8_b32(module: nn.Module, example: tuple, block: int = 32) -> nn.Module:
+    """int8 weights, one scale per `block` input channels, on every Linear
+    (the token-embedding table and the convs stay float)."""
+    from coreai_opt.quantization import ExecutionMode, ModuleQuantizerConfig, Quantizer, QuantizerConfig
+    from coreai_opt.quantization.spec import PerBlockGranularity, QuantizationScheme, QuantizationSpec
+
+    spec = QuantizationSpec(dtype=torch.int8, qscheme=QuantizationScheme.SYMMETRIC,
+                            granularity=PerBlockGranularity(axis=None, block_size=block))
+    cfg = QuantizerConfig(global_config=ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None,
+                                                              op_state_spec={"weight": spec}),
+                          execution_mode=ExecutionMode.EAGER)
+    for n, m in module.named_modules():
+        if n and not list(m.children()) and not isinstance(m, nn.Linear):
+            cfg.set_module_name(n, None)
+    q = Quantizer(module, cfg)
+    q.prepare(example)
+    out = q.finalize()
+    return out if out is not None else module
+
+
+def encode_example(n_mels: int, frames: int):
+    return (torch.zeros(1, n_mels, frames, dtype=torch.float32),)
+
+
+def decode_example(m: WhisperDecodeK):
+    cross = (m.L, m.H, m.t_enc, m.D)
+    cache = (m.L, m.H, m.M, m.D)
+    return (torch.zeros(m.k, dtype=torch.int32), torch.tensor([4], dtype=torch.int32),
+            torch.tensor([0], dtype=torch.int32),
+            torch.zeros(cross, dtype=KV_DTYPE), torch.zeros(cross, dtype=KV_DTYPE),
+            torch.zeros(cache, dtype=KV_DTYPE), torch.zeros(cache, dtype=KV_DTYPE))
+
+
+def add_fn(converter, module: nn.Module, example: tuple, name: str, inputs: list[str], outputs: list[str]):
+    import coreai_torch
+
+    converter.add_pytorch_module(
+        module,
+        export_fn=lambda m: torch.export.export(m, args=example).run_decompositions(coreai_torch.get_decomp_table()),
+        input_names=inputs, output_names=outputs, entrypoint_name=name)
+
+
+DECODE_INPUTS = ["toks", "nforced", "pos", "cross_k", "cross_v", "k_cache", "v_cache"]
+DECODE_OUTPUTS = ["tokens", "new_k", "new_v"]

@@ -157,8 +157,23 @@ def main(argv: list[str] | None = None) -> int:
             "224 is Whisper's default max content tokens (half of n_text_ctx=448)."
         ),
     )
+    parser.add_argument(
+        "--graph", choices=["v1", "v2"], default="v1",
+        help="v2: whisper_encode_kv (encoder + cross K/V once) + whisper_decode_k<K> "
+             "(K greedy steps per dispatch, fp16, composite SDPA) — see fast.py; "
+             "v1: the 0.x whisper_encode / whisper_decode pair")
+    parser.add_argument("--unroll", type=int, default=8, help="v2: decoder steps per dispatch")
+    parser.add_argument("--prefill", type=int, default=1,
+                        help="v2: also export whisper_prefill_p<P>k<K> (the forced prompt in one "
+                             "parallel pass; P = the checkpoint's prompt length); 0 = no")
+    parser.add_argument("--enc-quantize", choices=["none", "int8-b32"], default="none",
+                        help="v2 encoder Linears (fp16 otherwise)")
+    parser.add_argument("--dec-quantize", choices=["none", "int8-b32"], default="none",
+                        help="v2 decoder Linears (fp16 otherwise; the tied embedding stays fp16)")
     args = parser.parse_args(argv)
     output_path = Path(args.output)
+    if args.graph == "v2" and output_path.exists():
+        raise SystemExit(f"{output_path} exists — write to a new path (a stale coreai-cache entry decodes garbage)")
 
     print(f"Loading {args.model_id} ...")
     model = load_whisper(args.model_id)
@@ -176,6 +191,11 @@ def main(argv: list[str] | None = None) -> int:
 
     encoder_wrapper = WhisperEncoderForCoreAI(model).eval()
     t_enc = trace_t_enc(encoder_wrapper, n_mels, mel_frames)
+    if args.graph == "v2":
+        _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_path)
+        _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model, n_layers, n_heads,
+                        vocab, max_cache_len)
+        return 0
     print(f"Encoder output time length T_enc = {t_enc} (from mel {n_mels}x{mel_frames})")
     # Fail-fast: the decoder's cross-attention is traced against this exact T_enc.
     assert t_enc == cfg.max_source_positions, (
@@ -223,6 +243,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Replaced existing {output_path}")
     ai_program.save_asset(output_path)
 
+    _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model, n_layers, n_heads,
+                    vocab, max_cache_len)
+    print(
+        f"Wrote {output_path} (quantize={args.quantize}, T_enc={t_enc}) + "
+        f"tokens.txt ({vocab}) + whisper.json.")
+    return 0
+
+
+def _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model, n_layers, n_heads,
+                    vocab, max_cache_len):
     # Bundle the byte-level BPE vocab (tokens.txt) + the manifest (whisper.json).
     from transformers import WhisperTokenizer
 
@@ -269,10 +299,54 @@ def main(argv: list[str] | None = None) -> int:
     (output_path / "whisper.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    print(
-        f"Wrote {output_path} (quantize={args.quantize}, T_enc={t_enc}) + "
-        f"tokens.txt ({len(pieces)}) + whisper.json.")
-    return 0
+    if args.graph == "v2":
+        manifest = json.loads((output_path / "whisper.json").read_text())
+        manifest.update({"graph": "v2", "decode_unroll": args.unroll, "kv_dtype": "float16",
+                         "encoder_quantize": args.enc_quantize, "decoder_quantize": args.dec_quantize})
+        (output_path / "whisper.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_path):
+    import time
+
+    from .fast import (DECODE_INPUTS, DECODE_OUTPUTS, PREFILL_INPUTS, WhisperDecodeK, WhisperEncodeKV,
+                       WhisperPrefillK, add_fn, decode_example, encode_example, prefill_example,
+                       quantize_int8_b32)
+    from transformers import WhisperTokenizer
+
+    tok = WhisperTokenizer.from_pretrained(args.model_id)
+    eot = int(tok.convert_tokens_to_ids("<|endoftext|>"))
+    specials, _ = _special_tokens(tok)
+    multi, _ = _decoder_prompt(model, tok, specials, model.config.vocab_size)
+    p_len = 4 if multi else 2          # WhisperEngine.buildPrefix
+    enc = WhisperEncodeKV(model).eval().half()
+    dec = WhisperDecodeK(model, args.unroll, max_cache_len, eot, t_enc).eval().half()
+    pre = WhisperPrefillK(model, p_len, args.unroll, max_cache_len, eot, t_enc).eval().half() \
+        if args.prefill else None
+    if args.enc_quantize == "int8-b32":
+        t0 = time.time()
+        enc = quantize_int8_b32(enc, encode_example(n_mels, mel_frames))
+        print(f"int8-b32 encoder {time.time() - t0:.0f}s")
+    if args.dec_quantize == "int8-b32":
+        t0 = time.time()
+        dec = quantize_int8_b32(dec, decode_example(dec))
+        if pre is not None:
+            pre = quantize_int8_b32(pre, prefill_example(pre))
+        print(f"int8-b32 decoder {time.time() - t0:.0f}s")
+    converter = coreai_torch.TorchConverter()
+    add_fn(converter, enc, encode_example(n_mels, mel_frames), "whisper_encode_kv",
+           ["input_features"], ["cross_k", "cross_v"])
+    add_fn(converter, dec, decode_example(dec), f"whisper_decode_k{args.unroll}", DECODE_INPUTS, DECODE_OUTPUTS)
+    if pre is not None:
+        add_fn(converter, pre, prefill_example(pre), f"whisper_prefill_p{p_len}k{args.unroll}",
+               PREFILL_INPUTS, DECODE_OUTPUTS)
+    t0 = time.time()
+    prog = converter.to_coreai()
+    if hasattr(prog, "optimize"):
+        prog.optimize()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    prog.save_asset(output_path)
+    print(f"to_coreai + save {time.time() - t0:.0f}s -> {output_path}")
 
 
 if __name__ == "__main__":

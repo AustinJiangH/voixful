@@ -136,7 +136,8 @@ extension ModelBackend {
         }
         // Whisper AED: distinctively-named decode entrypoint. Checked BEFORE
         // Cohere so the generic `decode_*` rule below can't shadow it.
-        if fns.names.contains("whisper_decode") {
+        // v2 assets name it `whisper_decode_k<K>` (K steps per dispatch).
+        if fns.names.contains(where: { $0.hasPrefix("whisper_decode") }) {
             return .whisper
         }
         if !fns.names.isDisjoint(with: ["decode_x4", "decode_step_fused", "decode_step_cached", "decode_step"]) {
