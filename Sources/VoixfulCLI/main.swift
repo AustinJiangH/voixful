@@ -62,8 +62,13 @@ struct Transcribe: AsyncParsableCommand {
     @Option(help: "Nemotron streaming chunk size in ms (80, 160, 320, 560, 1120).")
     var chunk: Int = 320
 
-    @Option(help: "Output format: text or json.")
+    @Option(help: "Output format: text, json, srt or vtt (srt/vtt imply --timestamps).")
     var format: String = "text"
+
+    @Flag(help: ArgumentHelp(
+        "Word timestamps (cohere2 with an alignment-head asset; other backends report the utterance span).",
+        discussion: "text: one `[mm:ss.mmm --> mm:ss.mmm] word` line per word; json: adds `segments`."))
+    var timestamps: Bool = false
 
     @Flag(help: "Canary-Qwen only: reformat the transcript as markdown bullets (second LLM pass).")
     var bullets: Bool = false
@@ -88,7 +93,8 @@ struct Transcribe: AsyncParsableCommand {
             transcriber = try BackendRegistry.entry(for: resolved).makeBatch(
                 BatchContext(
                     modelURL: modelURL, piecesURL: piecesURL(modelURL), locale: locale,
-                    fns: fns, chunkSizeMS: chunk, bullets: bullets))
+                    fns: fns, chunkSizeMS: chunk, bullets: bullets,
+                    wordTimestamps: wantsTimestamps))
         } catch {
             throw ValidationError("could not create \(resolved.rawValue) transcriber: \(error)")
         }
@@ -152,16 +158,23 @@ struct Transcribe: AsyncParsableCommand {
         return buffer
     }
 
-    /// Render a result as plain text or JSON.
+    private var wantsTimestamps: Bool { timestamps || ["srt", "vtt"].contains(format.lowercased()) }
+
+    /// Render a result as plain text, JSON, SRT or WebVTT.
     private func render(_ result: TranscriptionResult, format: String, language: String) -> String {
         let text = String(result.text.characters)
         switch format.lowercased() {
+        case "srt":
+            return TimestampRendering.srt(result.text)
+        case "vtt":
+            return TimestampRendering.vtt(result.text)
         case "json":
             let payload = TranscriptJSON(
                 text: text,
                 language: result.detectedLanguage ?? language,
                 start: result.range.start.seconds,
-                duration: result.range.duration.seconds
+                duration: result.range.duration.seconds,
+                segments: timestamps ? TimestampRendering.runs(result.text).map(\.run) : nil
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -170,7 +183,7 @@ struct Transcribe: AsyncParsableCommand {
             }
             return text
         default:
-            return text
+            return timestamps ? TimestampRendering.lines(result.text) : text
         }
     }
 }
@@ -180,6 +193,7 @@ private struct TranscriptJSON: Encodable {
     let language: String
     let start: Double
     let duration: Double
+    let segments: [TimedRun]?
 }
 
 // MARK: - mic

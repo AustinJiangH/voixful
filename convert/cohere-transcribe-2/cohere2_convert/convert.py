@@ -127,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="post-palettize torch self-check clips (default: calibration clips)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--no-export", action="store_true", help="palettize + self-check only")
+    ap.add_argument("--alignment-heads", choices=["off", "none", *PRESETS], default="off",
+                    help="word timestamps: also export encode_ts_<F> (encoder + alignment heads, see "
+                         "alignment.py) with the heads at this precision; off = text only")
     args = ap.parse_args(argv)
     windows = sorted({int(w) for w in args.windows.split(",")})
     dec_q = args.quantize if args.decoder_quantize == "same" else args.decoder_quantize
@@ -182,6 +185,11 @@ def main(argv: list[str] | None = None) -> int:
                    args.quantize, args.workers, skip=skip)
         print(f"palettized encoder ({args.quantize}; Conv1d {conv_q}) in {time.time() - t0:.0f}s")
 
+    if args.alignment_heads != "off":
+        from .alignment import palettize_heads
+
+        palettize_heads(model, args.alignment_heads, args.workers)
+
     # 3. Self-check the compressed torch pipeline (the exact exported graphs).
     checks = args.check_wav if args.check_wav is not None else clips
     if args.quantize != "none" or dec_q != "none":
@@ -207,6 +215,11 @@ def main(argv: list[str] | None = None) -> int:
             input_names=["mel", "length"], output_names=["cross_k", "cross_v"])
         manifest_windows.append({"mel_frames": w, "enc_frames": enc_frames(w)})
         print(f"exported encode_{w} (enc frames {enc_frames(w)}) {time.time() - t0:.0f}s")
+    if args.alignment_heads != "off":
+        from .alignment import add_timestamp_functions
+
+        t0 = time.time()
+        print(f"exported {add_timestamp_functions(converter, pipe.encoders, model)} {time.time() - t0:.0f}s")
     t0 = time.time()
     converter.add_exported_program(
         export_step(pipe.step), entrypoint_name="step_cohere2",
@@ -255,6 +268,10 @@ def main(argv: list[str] | None = None) -> int:
         "unklang_id": tok.convert_tokens_to_ids("<|unklang|>"),
         "windows": manifest_windows,
     }, indent=1))
+    if args.alignment_heads != "off":
+        from .alignment import write_alignment_sidecars
+
+        write_alignment_sidecars(output_path, model, processor, args.alignment_heads)
     print(f"Wrote {output_path} (enc={args.quantize}, dec={dec_q}) + cohere2.json + tokens.json + mel_filters.f32")
     return 0
 

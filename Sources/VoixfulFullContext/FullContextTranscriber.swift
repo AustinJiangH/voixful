@@ -165,14 +165,21 @@ public actor FullContextTranscriber<Engine: FullContextEngine>: Transcribing {
             // the engine's fixed encoder window (Parakeet: 10 s) transcribes in
             // full instead of being truncated at the window. One pass when it
             // already fits.
-            let text = try await LongForm.transcribe(audio: utterance, with: engine, locale: locale)
             let start = utteranceStart ?? 0
             let duration = Double(samplesSeen) / 16_000.0
+            // `.audioTimeRange`: word runs from engines that time words (see
+            // WordTimestamps.swift), else one run over the utterance. Opt-in —
+            // the untimed path is unchanged.
+            let text = attributeOptions.contains(.audioTimeRange)
+                ? LongForm.attributed(
+                    try await LongForm.transcribeTimed(audio: utterance, with: engine, locale: locale),
+                    offset: start, whole: AudioTimeRange(start: start, duration: duration))
+                : AttributedString(try await LongForm.transcribe(audio: utterance, with: engine, locale: locale))
             let range = CMTimeRange(
                 start: CMTime(seconds: start, preferredTimescale: 1_000),
                 duration: CMTime(seconds: duration, preferredTimescale: 1_000))
             continuation.yield(TranscriptionResult(
-                text: AttributedString(text), range: range, isFinal: true))
+                text: text, range: range, isFinal: true))
             continuation.finish()
         } catch {
             let wrapped = VoixfulError.engine("finalize failed: \(error)")
