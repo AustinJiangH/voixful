@@ -66,8 +66,8 @@ All converted models live at **[huggingface.co/AustinJiangH](https://huggingface
 |---|---|---|---|---|---|
 | **Nemotron Streaming** | 329 MB | English | no limit (streams) | Lowest-latency dictation: words appear while you speak | [🤗 `voixful-nemotron-speech-streaming-en-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b) |
 | **Nemotron 3.5 Streaming** | 1.1 GB | 40 locales, auto-detect | no limit (streams) | Streaming dictation beyond English | [🤗 `voixful-nemotron-3.5-asr-streaming-0.6b`](https://huggingface.co/AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b) |
-| **Parakeet TDT v2** | 333 MB | English | 30 s | Small and fast (~70 ms passes) | [🤗 `voixful-parakeet-tdt-0.6b-v2`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v2) |
-| **Parakeet TDT v3** | 368 MB | 25 European languages | 30 s | Small, fast, multilingual | [🤗 `voixful-parakeet-tdt-0.6b-v3`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v3) |
+| **Parakeet TDT v2** | 786 MB | English | 30 s | Small and fast (~35–55 ms passes) | [🤗 `voixful-parakeet-tdt-0.6b-v2`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v2) |
+| **Parakeet TDT v3** | 845 MB | 25 European languages | 30 s | Small, fast, multilingual | [🤗 `voixful-parakeet-tdt-0.6b-v3`](https://huggingface.co/AustinJiangH/voixful-parakeet-tdt-0.6b-v3) |
 | **Granite TurboCTC** | 260 MB | English (lowercase, no punctuation) | 30 s | Smallest download, ~70 ms passes | [🤗 `voixful-granite-speech-5.0-470m-turboctc`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-470m-turboctc) |
 | **Granite Speech NAR** | 1.1 GB | en, fr, de, es, pt | 32 s | Accurate live and file transcription | [🤗 `voixful-granite-speech-4.1-2b-nar`](https://huggingface.co/AustinJiangH/voixful-granite-speech-4.1-2b-nar) |
 | **Granite Speech 5.0** | 2.1 GB | en, fr, de, es, pt, ja | 36 s | Punctuated file transcripts | [🤗 `voixful-granite-speech-5.0-2b`](https://huggingface.co/AustinJiangH/voixful-granite-speech-5.0-2b) |
@@ -81,7 +81,7 @@ All converted models live at **[huggingface.co/AustinJiangH](https://huggingface
 | **Whisper Base English** | 212 MB | English | 30 s | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
 | **Whisper Small** | 634 MB | 99 languages | 30 s |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
 | **Whisper Medium** | 1.9 GB | 99 languages | 30 s |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
-| **Whisper Large v3 Turbo** | 970 MB | 99 languages | 30 s | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
+| **Whisper Large v3 Turbo** | 1.5 GB | 99 languages | 30 s | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
 | **Whisper Large v3** | 3.8 GB | 99 languages | 30 s | Most accurate Whisper | [🤗 `voixful-whisper-large-v3`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3) |
 
 **Which one?** Nemotron for the lowest-latency English dictation. Cohere Transcribe 2 for
@@ -108,8 +108,8 @@ immediately.
 |---|---|---|---|---|---|---|
 | **Nemotron** `nvidia/nemotron-speech-streaming-en-0.6b` | 0.6 B | cache-aware streaming RNN-T | **yes** — partials every ~0.7 s while you speak | best latency | English only | 5.73 |
 | **Nemotron 3.5 ASR** `nvidia/nemotron-3.5-asr-streaming-0.6b` | 0.6 B | cache-aware streaming RNN-T + language-ID prompt (same `VoixfulNemotronStreaming` backend) | **yes** | best latency | **40 locales** (19 transcription-ready); `--language <locale>` or `--language auto` | —⁴ |
-| **Parakeet v2** `nvidia/parakeet-tdt-0.6b-v2` | 0.6 B | full-context TDT | no (re-transcribe partials) | great (fastest passes, ~70 ms) | English only | 5.39 |
-| **Parakeet v3** `nvidia/parakeet-tdt-0.6b-v3` | 0.6 B | full-context TDT | no (re-transcribe partials) | great (~75 ms passes) | **25 languages** (European incl. en/de/fr/es/it/pt/pl/uk/ru…) | 5.66 |
+| **Parakeet v2** `nvidia/parakeet-tdt-0.6b-v2` | 0.6 B | full-context TDT | no (re-transcribe partials) | great (fastest passes, ~35–55 ms) | English only | 5.39 |
+| **Parakeet v3** `nvidia/parakeet-tdt-0.6b-v3` | 0.6 B | full-context TDT | no (re-transcribe partials) | great (~40–70 ms passes) | **25 languages** (European incl. en/de/fr/es/it/pt/pl/uk/ru…) | 5.66 |
 | **Granite NAR** `ibm-granite/granite-speech-4.1-2b-nar` | 2.2 B | CTC + single-pass LLM editor (no decode loop) | no (re-transcribe partials) | good (~0.3 s passes) | **en, fr, de, es, pt** | 4.95 (best) |
 | **Granite TurboCTC** `ibm-granite/granite-speech-5.0-470m-turboctc` | 0.47 B | block-attention conformer + CTC (one graph, no decode loop) | no (re-transcribe partials) | great (~70 ms passes) | English only — lowercase, no punctuation | 5.00 |
 | **Cohere Transcribe** `CohereLabs/cohere-transcribe-03-2026` | 2 B | attention encoder-decoder | no (re-transcribe partials) | ok (~0.3 s passes) | **14 languages** | 5.20 |
@@ -316,12 +316,22 @@ milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
 | Cohere Transcribe 2 Nano | 25.7 s | **94.3 ms** | 101.3 ms | 7% faster |
 | Cohere Transcribe 2 (2B) | 10.0 s | **120.2 ms** | 126.8 ms | 5% faster |
 | Cohere Transcribe 2 (2B) | 25.7 s | **191.7 ms** | 228.2 ms | 16% faster |
+| Parakeet TDT v2 | 10.0 s | **33.2 ms** | 85.3 ms | 61% faster |
+| Parakeet TDT v2 | 25.7 s | **52.3 ms** | 156.4 ms | 67% faster |
+| Parakeet TDT v3 | 10.0 s | **39.8 ms** | 89.9 ms | 56% faster |
+| Parakeet TDT v3 | 25.7 s | **66.8 ms** | 169.1 ms | 60% faster |
+| Whisper Large v3 Turbo | 10.0 s | **124.8 ms** | 155.3 ms | 20% faster |
+| Whisper Large v3 Turbo | 25.7 s | **156.4 ms** | 177.2 ms | 12% faster |
 
 That is about 270x real time for Nano and 130x for the 2B model on the 25.7 s
 clip. MLX side: `CohereLabs/cohere-transcribe-2.0-nano` and
-`CohereLabs/cohere-transcribe-2.0` through mlx-audio at bf16. Clips: FLEURS
-`en_us` test rows 110 (10.0 s) and 300 (25.7 s). The other backends have not
-had this speed work yet; their rows are added here as each one reaches MLX.
+`CohereLabs/cohere-transcribe-2.0` through mlx-audio at bf16;
+`mlx-community/parakeet-tdt-0.6b-v2` / `-v3` through parakeet-mlx 0.8.0 at bf16;
+`mlx-community/whisper-large-v3-turbo-q4` through mlx-whisper 0.4.3 without
+timestamps (its faster mode; 166 / 199 ms with them). Parakeet and Whisper
+Turbo rows measured 2026-12-09 with the v2 assets (`<id>-v2.aimodel`). Clips:
+FLEURS `en_us` test rows 110 (10.0 s) and 300 (25.7 s). The other backends
+have not reached MLX yet; their rows are added here as each one does.
 
 
 Assets must be exported with **coreai-torch ≥ 0.4.1** — 0.4.0-era exports fail
@@ -333,7 +343,7 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 |---|---|---|---|
 | Nemotron (streaming) | ~0.15 s | mel 1 / encode 138 / decode ~7 ms | partials every 0.72 s with `--chunk 560` (was 1.28 s) |
 | Nemotron (batch) | ~0.18 s | mel 7 / encode 160 / decode 14 ms | better transcripts (full-context mel); needs `preprocess_audio` in the asset |
-| Parakeet (full-context) | ~0.07 s | mel 2 / encode 56 / decode 15 ms | CPU transducer decode via the `.transducer` sidecar |
+| Parakeet v2 (full-context, v2 asset, 25.7 s clip) | ~0.05 s | mel 5 / encode 26–34 / decode 21 ms | fp16 int8-b32 SDPA encoder; CPU transducer decode from `transducer.json/.bin` in the asset |
 | Cohere 2B (AED) | ~0.29 s | mel 1 / encode 127 / decode 160 ms | + ~1.1 s one-time encoder window load, hidden by `prepare()` prewarm in session use |
 | Parakeet v2 (English) | ~0.07 s | mel 2 / encode 58 / decode 11 ms | best English WER of the small tier (5.39 leaderboard avg) |
 | Granite NAR 2B | ~0.29 s | encode 115 / edit 170 ms (mel in-graph) | best WER we ship (4.95); NO autoregressive loop — two dispatches per clip; `GRANITE_TRACE=1` |

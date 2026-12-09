@@ -11,12 +11,12 @@
 # asset is missing is SKIPPED (not failed), so a partial model set still passes:
 #   nemotron-speech-streaming-en-0.6b-palette4.aimodel
 #   nemotron-3.5-asr-streaming-0.6b-palette4.aimodel   (multilingual; en-US + auto)
-#   parakeet-tdt-0.6b-v3-palette4.aimodel
+#   parakeet-tdt-0.6b-v3-palette4.aimodel / parakeet-tdt-0.6b-v2-v2.aimodel / parakeet-tdt-0.6b-v3-v2.aimodel
 #   cohere-transcribe-03-2026-palette4.aimodel
 #   granite-speech-4.1-2b-nar-palette4.aimodel
 #   granite-speech-5.0-470m-turboctc-palette4.aimodel
 #   canary-qwen-2.5b-palette4.aimodel
-#   whisper-base-palette4.aimodel
+#   whisper-base-palette4.aimodel / whisper-large-v3-turbo-v2.aimodel
 #   qwen3-asr-0.6b-palette4.aimodel
 #   qwen3-asr-1.7b-palette4.aimodel
 #   granite-speech-5.0-2b-palette4.aimodel
@@ -38,6 +38,9 @@ GRANITE="granite-speech-4.1-2b-nar-palette4.aimodel"
 TURBOCTC="granite-speech-5.0-470m-turboctc-palette4.aimodel"
 CANARY="canary-qwen-2.5b-palette4.aimodel"
 WHISPER="whisper-base-palette4.aimodel"
+PARAKEET2_V2="parakeet-tdt-0.6b-v2-v2.aimodel"
+PARAKEET3_V2="parakeet-tdt-0.6b-v3-v2.aimodel"
+WHISPER_TURBO_V2="whisper-large-v3-turbo-v2.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
 GRANITE5="granite-speech-5.0-2b-palette4.aimodel"
@@ -77,6 +80,9 @@ run "granite"            "$GRANITE"  "quick brown fox"
 run "turboctc"           "$TURBOCTC" "quick brown fox"
 run "canary-qwen"        "$CANARY"   "quick brown fox"
 run "whisper"            "$WHISPER"  "quick brown fox"
+run "parakeet v2 (v2 asset)" "$PARAKEET2_V2" "quick brown fox"
+run "parakeet v3 (v2 asset)" "$PARAKEET3_V2" "quick brown fox"
+run "whisper turbo (v2 asset)" "$WHISPER_TURBO_V2" "quick brown fox"
 run "qwen3-asr 0.6b"     "$QWEN3_06" "test of the speech recognition"
 run "qwen3-asr 1.7b"     "$QWEN3_17" "test of the speech recognition"
 run "granite-speech-5"   "$GRANITE5" "quick brown fox"

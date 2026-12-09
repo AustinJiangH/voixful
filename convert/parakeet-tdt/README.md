@@ -41,6 +41,55 @@ python -m parakeet_convert.convert --quantize palette4 --output parakeet-tdt-0.6
 # --quantize: none | int8 | palette4 | palette6
 ```
 
+## v2 assets (`<id>-v2.aimodel`)
+
+```sh
+python -m parakeet_convert.convert --model-id nvidia/parakeet-tdt-0.6b-v2 \
+    --quantize int8-b32 --fast-graph --dtype float16 \
+    --output ~/repos/voixful-models/2026-12/parakeet-tdt-0.6b-v2-v2.aimodel
+python -m parakeet_convert.dump_transducer --model-id nvidia/parakeet-tdt-0.6b-v2 \
+    --asset ~/repos/voixful-models/2026-12/parakeet-tdt-0.6b-v2-v2.aimodel --inside
+```
+
+(same for `-v3`). Toolchain: coreai-torch 0.4.4, coreai-core 1.0.0, coreai-opt 0.5.0,
+torch 2.13, numpy < 2.5 (NeMo's numba).
+
+- **Encoder graph** (`--fast-graph`, `models.use_fast_graph`): self-attention is one fused
+  q/k/v Linear and `F.scaled_dot_product_attention` (Core AI's composite SDPA) with the
+  Transformer-XL position term passed as the additive mask (parakeet-mlx's trick); the
+  position projections `linear_pos(pos_emb)` are precomputed once for the largest window
+  and sliced per window; the conv module's pointwise convs are Linears and its
+  BatchNorm is folded into the depthwise conv.
+- **Precision**: fp16 activations, int8 weights with one scale per 32 input channels on
+  every Linear (`--quantize int8-b32`); convs stay fp16.
+- **Decode**: the TDT prediction/joint loop on the CPU (Accelerate) from
+  `transducer.json/.bin` inside the asset. The 0.x HF assets never carried the sidecar,
+  so installed apps ran one GPU `join_fused` dispatch per step (48/85 ms of decode on the
+  10.0/25.7 s clips; CPU: 13/22 ms on v2, 34 ms on v3 at 25.7 s).
+
+What did not work (measured):
+- **fp32 activations with int8 weights**: the int8 dequant is folded to dense fp32 per
+  function at specialization — 2 windows made a 4.6 GB compiled cache; 9 windows peaked at
+  57 GB RSS (free memory 41 GB → 0.5 GB) on the first load.
+- **NeMo's attention with plain (int8/fp16) weights**: computing `linear_pos(pos_emb)` in
+  the graph cost ~0.35 GB of transient specialization memory per layer per window (8
+  layers × 1 window: 7.6 GB RSS). Precomputed: the whole 9-window asset loads cold in
+  16 s at 3.0 GB RSS (palette4 0.x asset: 12.5 s, 1.3 GB).
+- **int8 Conv1d** fails to specialize on the GPU (`'mps.permute' op inferred type(s) …
+  incompatible`), hence the pointwise-convs-as-Linears rewrite.
+
+Measured (M5 Pro, GPU, warm median of 10 after 2, engine kept loaded; FLEURS en_us rows
+110 / 300 = 10.0 / 25.7 s):
+
+| | 0.x palette4 (HF) | v2 | parakeet-mlx 0.8.0 bf16 |
+|---|---|---|---|
+| v2: 10.0 s / 25.7 s | 102.8 / 185.8 ms | **33.6 / 54.4 ms** | 84.9 / 155.7 ms |
+| v3: 10.0 s / 25.7 s | 101.6 / 184.1 ms | **41.0 / 68.4 ms** | 89.0 / 168.4 ms |
+
+Accuracy vs NeMo fp32 greedy (same text): v2 21/23 English clips (0.x: 9/23); v3 32/39
+clips in 9 languages (0.x: 11/39). Size 786 / 845 MB (0.x 342 / 377 MB); peak footprint
+~0.76 / 0.79 GB (0.x 1.21 / 1.23 GB).
+
 ## Status / results
 
 **Conversion + Swift runtime both work.** The converter produces a 3-function

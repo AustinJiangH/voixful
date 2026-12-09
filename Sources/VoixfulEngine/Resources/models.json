@@ -153,7 +153,7 @@
         "en"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 333,
+      "convertedSizeMB": 786,
       "singlePassWindowSeconds": 30,
       "accuracy": 8,
       "speed": 9,
@@ -165,8 +165,9 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-parakeet-tdt-0.6b-v2",
         "revision": "main",
-        "assetName": "parakeet-tdt-0.6b-v2-palette4.aimodel"
-      }
+        "assetName": "parakeet-tdt-0.6b-v2-v2.aimodel"
+      },
+      "notes": "v2 asset (convert/parakeet-tdt --fast-graph --quantize int8-b32 --dtype float16 + transducer sidecar inside): fp16 encoder with int8 weights (one scale per 32 input channels), composite SDPA with the relative-position term as the mask, CPU (Accelerate) TDT decode. Warm pass on GPU, M5 Pro: 33 ms for a 10 s clip, 52 ms for 25.7 s (parakeet-mlx 0.8.0 bf16 on the same machine: 85 / 156 ms). Text-identical to NeMo fp32 greedy on 21/23 English clips (0.x palette4: 9/23). convertedSizeMB is measured (du -sm)."
     },
     {
       "id": "parakeet-tdt-0.6b-v3",
@@ -203,7 +204,7 @@
         "mt"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 368,
+      "convertedSizeMB": 845,
       "singlePassWindowSeconds": 30,
       "accuracy": 7,
       "speed": 9,
@@ -215,8 +216,9 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-parakeet-tdt-0.6b-v3",
         "revision": "main",
-        "assetName": "parakeet-tdt-0.6b-v3-palette4.aimodel"
-      }
+        "assetName": "parakeet-tdt-0.6b-v3-v2.aimodel"
+      },
+      "notes": "v2 asset (convert/parakeet-tdt --fast-graph --quantize int8-b32 --dtype float16 + transducer sidecar inside): fp16 encoder with int8 weights (one scale per 32 input channels), composite SDPA with the relative-position term as the mask, CPU (Accelerate) TDT decode. Warm pass on GPU, M5 Pro: 40 ms for a 10 s clip, 67 ms for 25.7 s (parakeet-mlx 0.8.0 bf16: 90 / 169 ms). Text-identical to NeMo fp32 greedy on 32/39 clips in 9 languages (0.x palette4: 11/39). convertedSizeMB is measured (du -sm)."
     },
     {
       "id": "granite-speech-4.1-2b-nar",
@@ -727,20 +729,20 @@
         "su"
       ],
       "params": "809M",
-      "convertedSizeMB": 970,
+      "convertedSizeMB": 1530,
       "singlePassWindowSeconds": 30,
       "accuracy": 5,
-      "speed": 5,
-      "shortDescription": "Large-v3 encoder + 4-layer decoder (128-mel); best Whisper accuracy/speed tradeoff (~0.9s).",
+      "speed": 7,
+      "shortDescription": "Large-v3 encoder + 4-layer decoder (128-mel); best Whisper accuracy/speed tradeoff (~0.16 s per 25 s pass).",
       "wer": 7.83,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v2 --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once, int8 decoder running 8 greedy steps per dispatch, forced prompt prefilled in one parallel pass. Warm pass on GPU, M5 Pro: 125 ms for a 10 s clip, 156 ms for 25.7 s (mlx-whisper 0.4.3, whisper-large-v3-turbo-q4, no timestamps: 155 / 177 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 47/49 clips in 14 languages (0.x palette4: 21/49). English path verified end-to-end; `languages` reflects Whisper's multilingual capability. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-large-v3-turbo",
         "revision": "main",
-        "assetName": "whisper-large-v3-turbo-palette4.aimodel"
+        "assetName": "whisper-large-v3-turbo-v2.aimodel"
       }
     },
     {

@@ -182,15 +182,20 @@ final class ModelRegistryTests: XCTestCase {
     }
 
     /// The install asset follows the `<id>-palette4.aimodel` naming the
-    /// convert pipelines emit. Cohere Transcribe 2 is the exception: its
-    /// shipping build is `<id>-v2.aimodel` (int8 fused-op encoder, fp16
-    /// decoder companion, timestamp heads — see
-    /// convert/cohere-transcribe-2/README.md), which replaced the first
-    /// `palette8` build.
+    /// convert pipelines emit. The v2 builds are `<id>-v2.aimodel`: Cohere
+    /// Transcribe 2 (int8 fused-op encoder, fp16 decoder companion, timestamp
+    /// heads — convert/cohere-transcribe-2/README.md), Parakeet v2/v3 (fp16
+    /// int8-b32 fused-op encoder + CPU decode sidecar — convert/parakeet-tdt)
+    /// and Whisper Large v3 Turbo (cross K/V once, 8 decoder steps per
+    /// dispatch, prompt prefill — convert/whisper).
+    static let v2Models: Set<String> = [
+        "parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v3", "whisper-large-v3-turbo",
+    ]
+
     func testAssetNameFollowsConvention() throws {
         let registry = try ModelRegistry.load()
         for model in registry.models {
-            let bits = model.backend == "cohere2" ? "v2" : "palette4"
+            let bits = model.backend == "cohere2" || Self.v2Models.contains(model.id) ? "v2" : "palette4"
             XCTAssertEqual(
                 model.download.assetName, "\(model.id)-\(bits).aimodel",
                 "\(model.id): assetName should be '<id>-\(bits).aimodel'"
