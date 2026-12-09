@@ -27,7 +27,8 @@ not gated. This is a different architecture from `convert/cohere-transcribe`
 | vocab | 16384, tied embedding / output head, byte-fallback BPE (`tokenizer.json`) | same |
 | front end | 128-bin slaney log-mel, preemphasis 0.97, n_fft 512 / win 400 / hop 160, **zero**-padded centred STFT, per-feature normalization | same |
 
-Not exported: the alignment head (word timestamps) and `fp8_scales.safetensors`.
+Not exported: `fp8_scales.safetensors`. The alignment heads (word timestamps) are
+exported only with `--alignment-heads` (see [Word timestamps](#word-timestamps)).
 
 ## `.aimodel` entrypoints (the detection + engine contract)
 
@@ -270,6 +271,75 @@ What we see:
   worse when the language is known and much better on short audio — the live
   path's early partials and short dictations. Use auto for unknown or changing
   languages, ideally on recordings longer than a few seconds per language.
+
+## Word timestamps
+
+`--alignment-heads palette8` (default `off`) also exports, per window,
+`encode_ts_<F>`: `encode_<F>` plus upstream's two alignment heads, sharing the
+encoder weights, with two more outputs:
+
+```
+encode_ts_<F>(mel, length) -> cross_k, cross_v          # identical to encode_<F>
+                           -> ctc_logprobs [1, T, 14965] f16   # word timestamp (CTC) head, log-softmax, 80 ms frames
+                           -> boundary [1, F, 2] f32           # word boundary head: start/end logits, 10 ms frames
+```
+
+plus `alignment_tokenizer.json` (upstream's `alignment_tokenizer/tokenizer.json`,
+verbatim) and `cohere2_alignment.json` (blank id, DP constants). The Swift engine
+(`Cohere2Alignment.swift`) ports `CohereAsrV2Processor.align_word_timestamps`:
+words (whitespace split; ja/zh per decoder token), alignment-BPE labels, CTC
+Viterbi (torchaudio `forced_align` recursion and tie-breaks), word spans x 8,
+then the boundary-head DP (+-48 frames, 0.05/frame penalty, >= 6 frames per
+word). Upstream details are in the docstring of `alignment.py`.
+
+**Opt-in.** Plain transcription still runs `encode_<F>`; only
+`transcribe(..., wordTimestamps: true)` (the transcriber's
+`.audioTimeRange` attribute option, the CLI's `--timestamps` / `--format srt|vtt`)
+runs `encode_ts_<F>`. Assets without the heads (the published ones) keep working,
+text only. Warm passes (M5 Pro, ANE/ANE, shared busy machine, 15 interleaved
+rounds, best / median ms):
+
+| | published asset | `-ts`, no timestamps | `-ts`, timestamps | encode with heads vs without |
+|---|---|---|---|---|
+| Nano, 5.5 s | 273 / 282 | 272 / 280 | 273 / 289 | 30 vs 25 / 31 vs 27 |
+| Nano, 25.7 s | 792 / 845 | 783 / 833 | 808 / 854 | 97 vs 78 / 103 vs 83 |
+| 2.0, 5.5 s | 473 / 501 | 478 / 497 | 491 / 514 | 137 vs 130 / 145 vs 137 |
+| 2.0, 25.7 s | 1213 / 1234 | 1211 / 1225 | 1246 / 1255 | 363 vs 347 / 368 vs 350 |
+
+The head cost in the encoder (+4-20 ms) is what every pass would pay had the
+heads been extra outputs of `encode_<F>`, hence separate functions; the host
+alignment adds 0.4-1.6 ms. Sizes: Nano +18 MB (448.7 -> 465.3 MB graph +
+1.6 MB tokenizer), 2.0 +29 MB (2139.7 -> 2166.9 MB + 1.6 MB).
+
+**Heads at palette8**, by measurement (torch, fp32 compute, Nano, 29 clips,
+1942 word boundaries vs upstream fp32): none / palette8 / palette6 all have
+median 0 and p95 0 ms outside Japanese (97-99 % exact); palette4 drops to 83 %
+exact (p95 10 ms). +18 MB on Nano (heads ~14 MB + graphs + 1.6 MB tokenizer).
+
+**Accuracy on device** (`Cohere2TimestampFixtureTests`, word start/end vs upstream
+fp32 `align_word_timestamps`, 29 clips + 68 s English and 35 s Chinese long-form):
+|start| and |end| errors in ms, median / p95 / max (share within 40 ms):
+
+| | Nano | 2.0 |
+|---|---|---|
+| all (2330 / 2296 boundaries) | 0 / 5 / 990 (98 %) | 0 / 5 / 480 (99 %) |
+| en (incl. 68 s long-form) | 0 / 10 / 100 (99 %) | 0 / 10 / 100 (99 %) |
+| zh (incl. 35 s long-form) | 0 / 5 / 320 (98 %) | 0 / 5 / 480 (96 %) |
+| ja | 0 / 160 / 240 (84 %) | 0 / 0 / 240 (99 %) |
+| other 11 languages | 0 / 0-10 / <= 120, one 370 (pl), one 990 (vi) | 0 / 0-10 / <= 70 |
+
+Long-form chunks differ from upstream's (LongForm cuts at the quietest gap,
+upstream at 35 s), so a few seam words are not compared. Japanese is the outlier: forced alignment through unlikely
+labels compares log-probs of -1000 to -4000, where fp16 resolves 1-4, so a few
+near-tied tokens move by one or two 80 ms frames (fp16 rounding alone does this
+in torch too).
+
+```sh
+python -m cohere2_convert.alignment reference --model nano   # upstream fixtures -> fixtures/cohere2-timestamps/
+python -m cohere2_convert.alignment vectors                  # synthetic aligner test vectors
+python -m cohere2_convert.alignment check --model nano --fixtures ../../fixtures/cohere2-timestamps/cohere2-nano-word-times.json \
+    --heads-quantize palette8                                # torch wrapper + upstream aligner vs reference
+```
 
 ## License
 
