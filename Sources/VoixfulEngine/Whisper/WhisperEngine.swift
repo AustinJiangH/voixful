@@ -58,6 +58,10 @@ public actor WhisperEngine {
     private let unroll: Int?
     static let encodeKVName = "whisper_encode_kv"
     static let decodeUnrolledPrefix = "whisper_decode_k"
+    /// v3 assets: the whole greedy decode as one in-graph while loop.
+    static let decodeLoopName = "whisper_decode_loop"
+    /// The asset has `whisper_encode_kv` + `whisper_decode_loop` (one decode dispatch per pass).
+    private let hasLoop: Bool
     /// v2 prompt prefill `whisper_prefill_p<P>k<K>` (P = prompt length), when present.
     private let prefillName: String?
 
@@ -118,7 +122,8 @@ public actor WhisperEngine {
 
         let names = try ModelBackend.assetFunctions(modelURL: modelURL).names
         self.unroll = Self.pickUnroll(names)
-        if unroll == nil {
+        self.hasLoop = Self.hasDecodeLoop(names)
+        if unroll == nil && !hasLoop {
             guard names.contains("whisper_encode") else { throw ASRError.missingFunction("whisper_encode") }
             guard names.contains("whisper_decode") else { throw ASRError.missingFunction("whisper_decode") }
         }
@@ -220,6 +225,11 @@ public actor WhisperEngine {
             : [sot, noTimestamps]
     }
 
+    /// v3 assets: `whisper_encode_kv` + `whisper_decode_loop` (preferred over the K-step path).
+    static func hasDecodeLoop(_ names: Set<String>) -> Bool {
+        names.contains(encodeKVName) && names.contains(decodeLoopName)
+    }
+
     /// The v2 decoder's K: the largest `whisper_decode_k<K>` when
     /// `whisper_encode_kv` is also present, else nil (0.x asset).
     static func pickUnroll(_ names: Set<String>) -> Int? {
@@ -252,7 +262,8 @@ public actor WhisperEngine {
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         let model = self.model
-        let names = unroll.map { [Self.encodeKVName, "\(Self.decodeUnrolledPrefix)\($0)"] + (prefillName.map { [$0] } ?? []) }
+        let names = hasLoop ? [Self.encodeKVName, Self.decodeLoopName]
+            : unroll.map { [Self.encodeKVName, "\(Self.decodeUnrolledPrefix)\($0)"] + (prefillName.map { [$0] } ?? []) }
             ?? ["whisper_encode", "whisper_decode"]
         for name in names
         where available.contains(name) && loaded[name] == nil && pending[name] == nil {
@@ -298,6 +309,27 @@ public actor WhisperEngine {
             }
         }
         let tMel = CFAbsoluteTimeGetCurrent()
+
+        if hasLoop {
+            let encode = try await fn(Self.encodeKVName)
+            try Task.checkCancellation()
+            var out = try await encode.run(inputs: ["input_features": melND], states: InferenceFunction.MutableViews())
+            guard let crossK = out.remove("cross_k")?.ndArray, let crossV = out.remove("cross_v")?.ndArray else {
+                throw ASRError.missingOutput("cross_k/cross_v")
+            }
+            let tEnc = CFAbsoluteTimeGetCurrent()
+            try Task.checkCancellation()
+            let emitted = try await decodeLoop(
+                try await fn(Self.decodeLoopName), crossK: crossK, crossV: crossV, langToken: langToken)
+            if Self.traceDecode {
+                let tDec = CFAbsoluteTimeGetCurrent()
+                FileHandle.standardError.write(Data(String(
+                    format: "[whisper/timing] audio=%.1fs | mel=%.1fms encode=%.1fms decode=%.1fms (%d tokens, loop)\n",
+                    Double(audio.count) / 16_000, (tMel - t0) * 1000, (tEnc - tMel) * 1000,
+                    (tDec - tEnc) * 1000, emitted.count).utf8))
+            }
+            return Transcript(text: tokenizer.decode(emitted), segments: [], language: nil)
+        }
 
         if let k = unroll {
             let encode = try await fn(Self.encodeKVName)
@@ -526,6 +558,52 @@ public actor WhisperEngine {
         FileHandle.standardError.write(Data((
             "[whisper] warning: hit the \(m)-token decode limit without EOT — "
             + "transcript is likely TRUNCATED (30 s chunk exceeds the token budget).\n").utf8))
+        return emitted
+    }
+
+    /// v3 decode: the whole greedy decode in ONE `whisper_decode_loop` dispatch — an
+    /// in-graph while loop (encoded once, iterated on the GPU) that feeds seq[i] at
+    /// position i, writes its greedy choice to seq[i + 1] once i + 1 >= nforced (the
+    /// prompt length), and stops after choosing <|endoftext|> or at i == limit.
+    /// Same prompt, greedy rule and position cap as `decode` / `decodeUnrolled`.
+    private func decodeLoop(
+        _ loopFn: InferenceFunction, crossK: NDArray, crossV: NDArray, langToken: Int32
+    ) async throws -> [Int32] {
+        let m = cfg.maxCacheLen
+        let prompt = Self.buildPrefix(
+            sot: cfg.sot, langToken: langToken, transcribe: cfg.transcribe,
+            noTimestamps: cfg.noTimestamps, isMultilingual: cfg.isMultilingual)
+        var seqND = NDArray(shape: [m], scalarType: .int32)
+        var sv = seqND.mutableView(as: Int32.self)
+        sv.withUnsafeMutablePointer { p, _, _ in for j in 0..<m { p[j] = j < prompt.count ? prompt[j] : 0 } }
+        var nfND = NDArray(shape: [1], scalarType: .int32)
+        nfND.setInt32(at: 0, to: Int32(prompt.count))
+        var limitND = NDArray(shape: [1], scalarType: .int32)
+        limitND.setInt32(at: 0, to: Int32(m - 1))
+        var out = try await loopFn.run(
+            inputs: ["seq0": seqND, "nforced": nfND, "limit": limitND, "cross_k": crossK, "cross_v": crossV],
+            states: InferenceFunction.MutableViews())
+        guard let seq = out.remove("seq")?.ndArray, let nND = out.remove("n")?.ndArray else {
+            throw ASRError.missingOutput("seq/n")
+        }
+        let n = Int(nND.view(as: Int32.self).withUnsafePointer { p, _, _ in p[0] })
+        var emitted: [Int32] = []
+        var hitEOS = false
+        seq.view(as: Int32.self).withUnsafePointer { p, _, _ in
+            // seq[n] is the last choice (step n - 1); generated tokens start at seq[prompt.count].
+            for j in prompt.count...min(n, m - 1) {
+                if p[j] == cfg.eot { hitEOS = true; break }
+                emitted.append(p[j])
+            }
+        }
+        if Self.traceDecode {
+            FileHandle.standardError.write(Data("[whisper] loop n=\(n) tokens=\(emitted)\n".utf8))
+        }
+        if !hitEOS {
+            FileHandle.standardError.write(Data((
+                "[whisper] warning: hit the \(m)-token decode limit without EOT — "
+                + "transcript is likely TRUNCATED (30 s chunk exceeds the token budget).\n").utf8))
+        }
         return emitted
     }
 

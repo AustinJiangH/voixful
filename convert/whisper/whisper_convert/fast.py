@@ -229,6 +229,158 @@ class WhisperPrefillK(WhisperDecodeK):
         return tokens, torch.cat(rows_k, dim=0).to(KV_DTYPE), torch.cat(rows_v, dim=0).to(KV_DTYPE)
 
 
+def _patch_branch_conversion():
+    """coreai-torch 0.4.4: `convert_branch_subgraph` (the bodies of cond/while_loop)
+    does not unpack multi-result lowerings (an `OpResultList`, e.g. native_layer_norm),
+    so the following getitem receives the whole list and the next op fails
+    ("'OpResultList' object has no attribute 'type'"). The top-level converter
+    handles them; wrap the resolvers the branch converter is given to do the same."""
+    import coreai_torch._aten_to_core as A
+    from coreai._compiler.ir import OpResultList
+
+    if getattr(A.convert_branch_subgraph, "_voixful_patched", False):
+        return
+    orig = A.convert_branch_subgraph
+
+    def wrap(d):
+        if not d:
+            return d
+
+        def w(f):
+            def g(*a, **kw):
+                r = f(*a, **kw)
+                return list(r) if isinstance(r, OpResultList) else r
+            return g
+        return {k: w(v) for k, v in d.items()}
+
+    def patched(branch_module, operand_values, graph_module, aten, higher, user=None, custom=None):
+        return orig(branch_module, operand_values, graph_module, wrap(aten), higher, wrap(user), wrap(custom))
+
+    patched._voixful_patched = True
+    A.convert_branch_subgraph = patched
+
+
+class WhisperDecodeLoop(WhisperDecodeK):
+    """`whisper_decode_loop`: the whole greedy decode in ONE dispatch, as an
+    in-graph while loop (torch `while_loop` -> `coreai.while_`), which the GPU
+    delegate encodes once and iterates on the device — the per-op CPU encode cost
+    of `whisper_decode_k<K>` is paid once per pass instead of once per step, and
+    no step runs past <|endoftext|>.
+
+    (seq0 [M] i32, nforced [1] i32, limit [1] i32, cross_k, cross_v [L,H,T,D] f16)
+        -> seq [M] i32, n [1] i32
+
+    seq0 holds the forced prompt in its first `nforced` slots. Step i feeds seq[i]
+    at position i and writes its greedy choice (the 0.x rule) to seq[i + 1] once
+    i + 1 >= nforced; the loop stops after the step whose choice is <|endoftext|>
+    or when i reaches `limit` (M - 1). n = steps run. The self-attention cache
+    [L,H,M,D] f16 is a loop-carried value: each step attends to rows < i plus its
+    own new row and then scatters its L rows in at i."""
+
+    def __init__(self, model, max_cache: int, eot: int, t_enc: int, prompt: int = 0):
+        super().__init__(model, 1, max_cache, eot, t_enc)
+        # prompt > 0: the first `prompt` positions run as ONE parallel (causal) pass
+        # before the loop, which then starts at i = prompt (the engine always passes
+        # nforced == prompt).
+        self.prompt = prompt
+        if prompt:
+            self.register_buffer("causal", torch.ones(prompt, prompt, dtype=torch.bool).tril().view(1, 1, prompt, prompt))
+
+    def _prefill(self, seq0, cross_k, cross_v):
+        """Positions 0 .. P-1 in one pass -> (first choice [1] i32, kc, vc [L,H,M,D])."""
+        P, L, H, D, M = self.prompt, self.L, self.H, self.D, self.M
+        hidden, scale = H * D, D ** -0.5
+        x = self.embed(seq0[:P].to(torch.int64)) + self.pos_table[:P]                     # [P,d]
+        rows_k, rows_v = [], []
+        for li in range(L):
+            qkv = self.qkv[li](self.ln1[li](x)).view(P, 3 * H, D).transpose(0, 1).unsqueeze(0)   # [1,3H,P,D]
+            rows_k.append(qkv[:, H:2 * H])
+            rows_v.append(qkv[:, 2 * H:])
+            o = F.scaled_dot_product_attention(qkv[:, :H], rows_k[-1], rows_v[-1], attn_mask=self.causal, scale=scale)
+            x = x + self.o[li](o.squeeze(0).transpose(0, 1).reshape(P, hidden))
+            q = self.cq[li](self.ln2[li](x)).view(P, H, D).transpose(0, 1).unsqueeze(0)
+            o = F.scaled_dot_product_attention(q, cross_k[li:li + 1], cross_v[li:li + 1], scale=scale)
+            x = x + self.co[li](o.squeeze(0).transpose(0, 1).reshape(P, hidden))
+            x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+        first = self._greedy(x[P - 1:P]).to(torch.int32)
+        pad = torch.zeros(L, H, M - P, D, dtype=KV_DTYPE)
+        kc = torch.cat([torch.cat(rows_k, 0).to(KV_DTYPE), pad], dim=2)
+        vc = torch.cat([torch.cat(rows_v, 0).to(KV_DTYPE), pad], dim=2)
+        return first, kc, vc
+
+    def forward(self, seq0, nforced, limit, cross_k, cross_v):
+        from torch._higher_order_ops.while_loop import while_loop
+
+        L, H, D, M = self.L, self.H, self.D, self.M
+        hidden, scale = H * D, D ** -0.5
+        arange_m = self.arangeM
+
+        def cond(i, stop, seq, kc, vc):
+            return ((i < limit) & (stop == 0)).any()
+
+        def body(i, stop, seq, kc, vc):
+            tok = torch.gather(seq, 0, i).to(torch.int64)                                 # [1]
+            x = self.embed(tok) + F.embedding(i.to(torch.int64), self.pos_table)          # [1,d]
+            mask = torch.cat([(arange_m < i).view(1, 1, 1, M), torch.ones(1, 1, 1, 1, dtype=torch.bool)], dim=-1)
+            nks, nvs = [], []
+            for li in range(L):
+                qkv = self.qkv[li](self.ln1[li](x)).view(1, 3 * H, 1, D)
+                k, v = qkv[:, H:2 * H], qkv[:, 2 * H:]
+                nks.append(k)
+                nvs.append(v)
+                o = F.scaled_dot_product_attention(qkv[:, :H], torch.cat([kc[li:li + 1], k], dim=2),
+                                                   torch.cat([vc[li:li + 1], v], dim=2), attn_mask=mask, scale=scale)
+                x = x + self.o[li](o.view(1, hidden))
+                q = self.cq[li](self.ln2[li](x)).view(1, H, 1, D)
+                o = F.scaled_dot_product_attention(q, cross_k[li:li + 1], cross_v[li:li + 1], scale=scale)
+                x = x + self.co[li](o.view(1, hidden))
+                x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+            nxt = self._greedy(x).to(torch.int32)                                          # [1]
+            idx = i.view(1, 1, 1, 1).expand(L, H, 1, D).to(torch.int64)
+            kc = kc.scatter(2, idx, torch.cat(nks, 0))
+            vc = vc.scatter(2, idx, torch.cat(nvs, 0))
+            gen = (i + 1) >= nforced
+            seq = torch.where(gen & (arange_m == i + 1), nxt, seq)
+            return i + 1, (gen & (nxt == self.eot)).to(torch.int32), seq, kc, vc
+
+        if self.prompt:
+            P = self.prompt
+            first, kc0, vc0 = self._prefill(seq0, cross_k, cross_v)
+            gen = nforced <= P
+            seq0 = torch.where(gen & (arange_m == P), first, seq0)
+            init = (torch.full((1,), P, dtype=torch.int32), (gen & (first == self.eot)).to(torch.int32),
+                    seq0, kc0, vc0)
+        else:
+            init = (torch.zeros(1, dtype=torch.int32), torch.zeros(1, dtype=torch.int32), seq0,
+                    torch.zeros(L, H, M, D, dtype=KV_DTYPE), torch.zeros(L, H, M, D, dtype=KV_DTYPE))
+        i, _, seq, _, _ = while_loop(cond, body, init)
+        return seq, i
+
+
+def loop_example(m: WhisperDecodeLoop):
+    cross = (m.L, m.H, m.t_enc, m.D)
+    return (torch.zeros(m.M, dtype=torch.int32), torch.tensor([4], dtype=torch.int32),
+            torch.tensor([m.M - 1], dtype=torch.int32),
+            torch.zeros(cross, dtype=KV_DTYPE), torch.zeros(cross, dtype=KV_DTYPE))
+
+
+LOOP_INPUTS = ["seq0", "nforced", "limit", "cross_k", "cross_v"]
+LOOP_OUTPUTS = ["seq", "n"]
+LOOP_LINEARS = ["qkv", "o", "cq", "co", "fc1", "fc2", "lm_head"]
+
+
+def quantize_loop_int8_b32(loop: WhisperDecodeLoop, model, eot: int, t_enc: int,
+                           keep: tuple[str, ...] = ()) -> WhisperDecodeLoop:
+    """coreai_opt cannot trace `while_loop`: quantize a one-step module built from the
+    same checkpoint and graft its int8-b32 Linears into the loop module (except the
+    groups named in `keep`, which stay fp16)."""
+    step = WhisperDecodeK(model, 1, loop.M, eot, t_enc).eval().half()
+    step = quantize_int8_b32(step, decode_example(step))
+    for name in [n for n in LOOP_LINEARS if n not in keep]:
+        setattr(loop, name, getattr(step, name))
+    return loop
+
+
 def prefill_example(m: WhisperPrefillK):
     cross = (m.L, m.H, m.t_enc, m.D)
     return (torch.zeros(m.p, dtype=torch.int32), torch.zeros(cross, dtype=KV_DTYPE),

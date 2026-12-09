@@ -158,10 +158,11 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
-        "--graph", choices=["v1", "v2"], default="v1",
+        "--graph", choices=["v1", "v2", "v3"], default="v1",
         help="v2: whisper_encode_kv (encoder + cross K/V once) + whisper_decode_k<K> "
              "(K greedy steps per dispatch, fp16, composite SDPA) — see fast.py; "
-             "v1: the 0.x whisper_encode / whisper_decode pair")
+             "v3: whisper_encode_kv + whisper_decode_loop (the whole greedy decode as one "
+             "in-graph while loop); v1: the 0.x whisper_encode / whisper_decode pair")
     parser.add_argument("--unroll", type=int, default=8, help="v2: decoder steps per dispatch")
     parser.add_argument("--prefill", type=int, default=1,
                         help="v2: also export whisper_prefill_p<P>k<K> (the forced prompt in one "
@@ -170,9 +171,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="v2 encoder Linears (fp16 otherwise)")
     parser.add_argument("--dec-quantize", choices=["none", "int8-b32"], default="none",
                         help="v2 decoder Linears (fp16 otherwise; the tied embedding stays fp16)")
+    parser.add_argument("--dec-keep-fp16", default="",
+                        help="v3 with --dec-quantize int8-b32: comma-separated decoder Linear groups "
+                             "kept fp16 (qkv,o,cq,co,fc1,fc2,lm_head)")
     args = parser.parse_args(argv)
     output_path = Path(args.output)
-    if args.graph == "v2" and output_path.exists():
+    if args.graph in ("v2", "v3") and output_path.exists():
         raise SystemExit(f"{output_path} exists — write to a new path (a stale coreai-cache entry decodes garbage)")
 
     print(f"Loading {args.model_id} ...")
@@ -191,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
 
     encoder_wrapper = WhisperEncoderForCoreAI(model).eval()
     t_enc = trace_t_enc(encoder_wrapper, n_mels, mel_frames)
-    if args.graph == "v2":
+    if args.graph in ("v2", "v3"):
         _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_path)
         _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model, n_layers, n_heads,
                         vocab, max_cache_len)
@@ -299,19 +303,22 @@ def _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model
     (output_path / "whisper.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    if args.graph == "v2":
+    if args.graph in ("v2", "v3"):
         manifest = json.loads((output_path / "whisper.json").read_text())
-        manifest.update({"graph": "v2", "decode_unroll": args.unroll, "kv_dtype": "float16",
-                         "encoder_quantize": args.enc_quantize, "decoder_quantize": args.dec_quantize})
+        manifest.update({"graph": args.graph, "kv_dtype": "float16",
+                         **({"decode_unroll": args.unroll} if args.graph == "v2" else {}),
+                         "encoder_quantize": args.enc_quantize, "decoder_quantize": args.dec_quantize,
+                         **({"decoder_fp16": args.dec_keep_fp16} if args.dec_keep_fp16 else {})})
         (output_path / "whisper.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
 def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_path):
     import time
 
-    from .fast import (DECODE_INPUTS, DECODE_OUTPUTS, PREFILL_INPUTS, WhisperDecodeK, WhisperEncodeKV,
-                       WhisperPrefillK, add_fn, decode_example, encode_example, prefill_example,
-                       quantize_int8_b32)
+    from .fast import (DECODE_INPUTS, DECODE_OUTPUTS, LOOP_INPUTS, LOOP_OUTPUTS, PREFILL_INPUTS,
+                       WhisperDecodeK, WhisperDecodeLoop, WhisperEncodeKV, WhisperPrefillK,
+                       _patch_branch_conversion, add_fn, decode_example, encode_example, loop_example,
+                       prefill_example, quantize_int8_b32, quantize_loop_int8_b32)
     from transformers import WhisperTokenizer
 
     tok = WhisperTokenizer.from_pretrained(args.model_id)
@@ -320,6 +327,24 @@ def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_pat
     multi, _ = _decoder_prompt(model, tok, specials, model.config.vocab_size)
     p_len = 4 if multi else 2          # WhisperEngine.buildPrefix
     enc = WhisperEncodeKV(model).eval().half()
+    if args.graph == "v3":
+        _patch_branch_conversion()
+        loop = WhisperDecodeLoop(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0).eval().half()
+        if args.enc_quantize == "int8-b32":
+            enc = quantize_int8_b32(enc, encode_example(n_mels, mel_frames))
+        if args.dec_quantize == "int8-b32":
+            keep = tuple(x for x in args.dec_keep_fp16.split(",") if x)
+            loop = quantize_loop_int8_b32(loop, model, eot, t_enc, keep)
+        converter = coreai_torch.TorchConverter()
+        add_fn(converter, enc, encode_example(n_mels, mel_frames), "whisper_encode_kv",
+               ["input_features"], ["cross_k", "cross_v"])
+        add_fn(converter, loop, loop_example(loop), "whisper_decode_loop", LOOP_INPUTS, LOOP_OUTPUTS)
+        t0 = time.time()
+        prog = converter.to_coreai()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        prog.save_asset(output_path)
+        print(f"to_coreai + save {time.time() - t0:.0f}s -> {output_path}")
+        return
     dec = WhisperDecodeK(model, args.unroll, max_cache_len, eot, t_enc).eval().half()
     pre = WhisperPrefillK(model, p_len, args.unroll, max_cache_len, eot, t_enc).eval().half() \
         if args.prefill else None
