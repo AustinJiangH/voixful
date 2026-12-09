@@ -7,8 +7,9 @@
 // CPU replaces every dispatch with microsecond-scale sgemv calls — the same
 // architecture FluidAudio credits for its Parakeet decode speed.
 //
-// Weights come from the fp32 sidecar `<asset>.transducer.json/.bin` written
-// by `parakeet_convert/dump_transducer.py`. The encoder projection
+// Weights come from the fp32 sidecar written by
+// `parakeet_convert/dump_transducer.py`: `transducer.json/.bin` inside the
+// asset directory (v2 assets), or the older sibling `<asset>.transducer.json/.bin`. The encoder projection
 // (`project_enc`) stays in-graph — one big ANE-friendly matmul per clip; this
 // class consumes its output.
 
@@ -47,8 +48,13 @@ final class CPUTransducerDecoder {
     private var logits: [Float]
 
     init?(sidecarFor modelURL: URL) {
-        let jsonURL = URL(fileURLWithPath: modelURL.path + ".transducer.json")
-        let binURL = URL(fileURLWithPath: modelURL.path + ".transducer.bin")
+        // Inside the asset (`transducer.json/.bin`, the v2 Parakeet assets —
+        // downloads carry it) wins; else the older sibling sidecar.
+        let inside = modelURL.appendingPathComponent("transducer.json")
+        let (jsonURL, binURL) = FileManager.default.fileExists(atPath: inside.path)
+            ? (inside, modelURL.appendingPathComponent("transducer.bin"))
+            : (URL(fileURLWithPath: modelURL.path + ".transducer.json"),
+               URL(fileURLWithPath: modelURL.path + ".transducer.bin"))
         guard let manifestData = try? Data(contentsOf: jsonURL),
               let manifest = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
               (manifest["format"] as? Int) == 1,

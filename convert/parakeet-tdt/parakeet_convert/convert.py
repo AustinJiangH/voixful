@@ -43,6 +43,44 @@ def _build_quantizer(kind: str):
     example_mel = torch.zeros(1, 128, 1000, dtype=torch.float32)
     example_length = torch.tensor([1000], dtype=torch.int32)
 
+    if kind == "int8-b32":
+        # int8 weights, one scale per 32 input channels (the Cohere 2 v2 recipe)
+        # on every Linear. Convolutions keep float weights: an int8 Conv1d fails
+        # to specialize on the GPU ('mps.permute' type inference), so the conv
+        # module's pointwise convs are rewritten as Linears first (`--fast-graph`).
+        from coreai_opt.quantization import (
+            ExecutionMode,
+            ModuleQuantizerConfig,
+            Quantizer,
+            QuantizerConfig,
+        )
+        from coreai_opt.quantization.spec import (
+            PerBlockGranularity,
+            QuantizationScheme,
+            QuantizationSpec,
+        )
+
+        def qb(enc):
+            spec = QuantizationSpec(
+                dtype=torch.int8, qscheme=QuantizationScheme.SYMMETRIC,
+                granularity=PerBlockGranularity(axis=None, block_size=32))
+            cfg = QuantizerConfig(
+                global_config=ModuleQuantizerConfig(
+                    op_input_spec=None, op_output_spec=None, op_state_spec={"weight": spec}),
+                execution_mode=ExecutionMode.EAGER)
+            for n, m in enc.named_modules():
+                if not n or list(m.children()):
+                    continue
+                keep = isinstance(m, torch.nn.Linear)
+                if not keep:
+                    cfg.set_module_name(n, None)
+            qq = Quantizer(enc, cfg)
+            qq.prepare(example_inputs=(example_mel, example_length))
+            out = qq.finalize()
+            return out if out is not None else enc
+
+        return qb
+
     if kind in ("int8",):
         from coreai_opt.quantization import Quantizer, QuantizerConfig
 
@@ -80,9 +118,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
     parser.add_argument(
         "--quantize",
-        choices=["none", "int8", "palette4", "palette6"],
+        choices=["none", "int8", "int8-b32", "palette4", "palette6"],
         default="none",
-        help="Encoder compression: palette4/palette6 = the Neural-Engine RAM+speed win.",
+        help="Encoder compression: int8-b32 = int8 weights, one scale per 32 input "
+             "channels (v2 assets: NeMo-exact transcripts); palette4 = the 0.x assets.",
+    )
+    parser.add_argument(
+        "--fast-graph",
+        action="store_true",
+        help="v2 encoder graph: models.FastConformerConv (pointwise convs as Linears so "
+             "int8-b32 covers them, BatchNorm folded) + models.FastRelPosAttention (fused "
+             "q/k/v, composite SDPA, position projections precomputed)",
+    )
+    parser.add_argument(
+        "--dtype",
+        choices=["float32", "float16"],
+        default="float32",
+        help="encoder float weights + activations (mel input stays fp32)",
     )
     parser.add_argument(
         "--windows",
@@ -114,7 +166,12 @@ def main(argv: list[str] | None = None) -> int:
 
     modules = extract_modules_from_nemo(args.model_id)
 
-    encoder_wrapper = ParakeetEncoderForCoreAI(modules["encoder"]).eval()
+    if args.fast_graph:
+        from .models import use_fast_graph
+
+        print(f"fast graph: {use_fast_graph(modules['encoder'], windows[-1])} layers")
+    encoder_wrapper = ParakeetEncoderForCoreAI(
+        modules["encoder"], dtype=torch.float16 if args.dtype == "float16" else None).eval()
     prediction_wrapper = ParakeetPredictionForCoreAI(modules["prediction"]).eval()
     joiner_wrapper = ParakeetJoinerForCoreAI(modules["joiner"]).eval()
 
