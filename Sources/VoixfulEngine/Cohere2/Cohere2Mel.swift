@@ -125,10 +125,18 @@ struct Cohere2Mel {
         var mags = [Float](repeating: 0, count: half)
         for t in 0..<valid {
             let start = t * hop - lead
-            for i in 0..<nFFT { buf[i] = 0 }
-            for i in 0..<winLength {
-                let s = start + i
-                if s >= 0 && s < n { buf[i] = pe[s] * window[i] }
+            if start >= 0 && start + winLength <= n {
+                // interior frame: one vector multiply (same products as below)
+                pe.withUnsafeBufferPointer { p in
+                    vDSP_vmul(p.baseAddress! + start, 1, window, 1, &buf, 1, vDSP_Length(winLength))
+                }
+                for i in winLength..<nFFT { buf[i] = 0 }
+            } else {
+                for i in 0..<nFFT { buf[i] = 0 }
+                for i in 0..<winLength {
+                    let s = start + i
+                    if s >= 0 && s < n { buf[i] = pe[s] * window[i] }
+                }
             }
             re.withUnsafeMutableBufferPointer { rp in
                 im.withUnsafeMutableBufferPointer { ip in
@@ -165,24 +173,30 @@ struct Cohere2Mel {
         for i in 0..<melTF.count { melTF[i] = logf(melTF[i] + Self.logGuard) }
 
         // 4. per-feature normalization over the valid frames; transpose to [nMels, valid]
+        // Transpose first so every per-bin pass is contiguous (same values and
+        // summation order as reading melTF strided).
         var out = [Float](repeating: 0, count: nMels * valid)
+        vDSP_mtrans(melTF, 1, &out, 1, vDSP_Length(nMels), vDSP_Length(valid))
         var active = [Bool](repeating: false, count: valid)
-        for m in 0..<nMels {
-            var sum: Double = 0
-            for t in 0..<valid { sum += Double(melTF[t * nMels + m]) }
-            let mean = sum / Double(valid)
-            var sq: Double = 0
-            for t in 0..<valid {
-                let d = Double(melTF[t * nMels + m]) - mean
-                sq += d * d
-            }
-            let std = Float((sq / Double(valid - 1)).squareRoot())
-            let meanF = Float(mean)
-            let inv = 1 / (std + Self.normEps)
-            for t in 0..<valid {
-                let z = (melTF[t * nMels + m] - meanF) * inv
-                out[m * valid + t] = z
-                if abs(z) > Self.activeSigma { active[t] = true }
+        out.withUnsafeMutableBufferPointer { o in
+            for m in 0..<nMels {
+                let row = o.baseAddress! + m * valid
+                var sum: Double = 0
+                for t in 0..<valid { sum += Double(row[t]) }
+                let mean = sum / Double(valid)
+                var sq: Double = 0
+                for t in 0..<valid {
+                    let d = Double(row[t]) - mean
+                    sq += d * d
+                }
+                let std = Float((sq / Double(valid - 1)).squareRoot())
+                let meanF = Float(mean)
+                let inv = 1 / (std + Self.normEps)
+                for t in 0..<valid {
+                    let z = (row[t] - meanF) * inv
+                    row[t] = z
+                    if abs(z) > Self.activeSigma { active[t] = true }
+                }
             }
         }
         guard active.lazy.filter({ $0 }).count >= Self.minActiveFrames else { return nil }
