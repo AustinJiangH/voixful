@@ -77,8 +77,8 @@ All converted models live at **[huggingface.co/AustinJiangH](https://huggingface
 | **Canary-Qwen** | 3.7 GB | English | 36 s | Punctuated file transcripts (slow live) | [🤗 `voixful-canary-qwen-2.5b`](https://huggingface.co/AustinJiangH/voixful-canary-qwen-2.5b) |
 | **Qwen3-ASR 0.6B** | 533 MB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-0.6b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-0.6b) |
 | **Qwen3-ASR 1.7B** | 1.4 GB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-1.7b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-1.7b) |
-| **Whisper Base** | 212 MB | 99 languages | 30 s | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
-| **Whisper Base English** | 212 MB | English | 30 s | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
+| **Whisper Base** | 147 MB | 99 languages | 30 s | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
+| **Whisper Base English** | 147 MB | English | 30 s | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
 | **Whisper Small** | 634 MB | 99 languages | 30 s |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
 | **Whisper Medium** | 1.9 GB | 99 languages | 30 s |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
 | **Whisper Large v3 Turbo** | 1.5 GB | 99 languages | 30 s | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
@@ -322,14 +322,20 @@ milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
 | Parakeet TDT v3 | 25.7 s | **66.8 ms** | 169.1 ms | 60% faster |
 | Whisper Large v3 Turbo | 10.0 s | **124.8 ms** | 155.3 ms | 20% faster |
 | Whisper Large v3 Turbo | 25.7 s | **156.4 ms** | 177.2 ms | 12% faster |
+| Whisper Base | 10.0 s | **25.3 ms** | 31.1 ms | 19% faster |
+| Whisper Base | 25.7 s | **39.2 ms** | 46.1 ms | 15% faster |
+| Whisper Base English | 10.0 s | **26.8 ms** | 28.0 ms | 4% faster |
+| Whisper Base English | 25.7 s | **43.4 ms** | 46.6 ms | 7% faster |
 
 That is about 270x real time for Nano and 130x for the 2B model on the 25.7 s
 clip. MLX side: `CohereLabs/cohere-transcribe-2.0-nano` and
 `CohereLabs/cohere-transcribe-2.0` through mlx-audio at bf16;
 `mlx-community/parakeet-tdt-0.6b-v2` / `-v3` through parakeet-mlx 0.8.0 at bf16;
 `mlx-community/whisper-large-v3-turbo-q4` through mlx-whisper 0.4.3 without
-timestamps (its faster mode; 166 / 199 ms with them). Parakeet and Whisper
-Turbo rows measured 2026-12-09 with the v2 assets (`<id>-v2.aimodel`). Clips:
+timestamps (its faster mode; 166 / 199 ms with them);
+`mlx-community/whisper-base-mlx-4bit` / `whisper-base.en-mlx-4bit` the same way. Parakeet and Whisper
+rows measured 2026-12-09 with the v2 assets (`<id>-v2.aimodel`); the Whisper Base pair
+decode in one in-graph while loop per pass (convert/whisper `--graph v3`). Clips:
 FLEURS `en_us` test rows 110 (10.0 s) and 300 (25.7 s). The other backends
 have not reached MLX yet; their rows are added here as each one does.
 

@@ -105,6 +105,57 @@ EOT) loses. Tried without gain: K = 4 / 16, composite `rms_norm` for LayerNorm, 
 attention instead of SDPA (slower), a single-argmax greedy rule, `MPSGRAPH_*` /
 `COREAI_FAST_KERNELS` switches.
 
+## v3 graph: the whole decode in one dispatch (`--graph v3`)
+
+```sh
+python -m whisper_convert.convert --model-id openai/whisper-base --graph v3 \
+    --dec-quantize int8-b32 --output ~/repos/voixful-models/2026-12/whisper-base-v2.aimodel
+```
+
+Two functions: `whisper_encode_kv` (as in v2) and
+
+- `whisper_decode_loop(seq0[M], nforced, limit, cross_k, cross_v) -> seq[M], n`: the forced
+  prompt in one parallel pass, then the greedy decode as a torch `while_loop`
+  (-> `coreai.while_`) that runs until `<|endoftext|>` or position M - 1. The GPU delegate
+  encodes the loop body once and iterates it on the device: process CPU time per pass is
+  ~5 ms for base whatever the token count (v2: CPU time = wall time, ~1 ms per step), and no
+  step runs past end-of-text. The self-attention cache [L,H,M,D] f16 is a loop-carried value.
+  Same prompt and greedy rule as v2 (`WhisperEngine.decodeLoop`; the engine prefers this path
+  when both functions exist).
+
+Converter notes: coreai-opt cannot trace `while_loop`, so `--dec-quantize` quantizes a
+one-step module built from the same checkpoint and grafts its Linears into the loop module
+(`quantize_loop_int8_b32`; `--dec-int4 <groups>` grafts int4-b32 groups from a pristine copy).
+coreai-torch 0.4.4's `convert_branch_subgraph` does not unpack multi-result lowerings
+(LayerNorm) inside loop bodies, and looks nested cond/while subgraphs up on the top-level
+module; `fast._patch_branch_conversion` fixes both at convert time.
+
+Measured (same method as above, idle GPU, 2026-12-09; MLX re-measured in the same session):
+
+| model | v2 (K = 8) | v3 loop | MLX | v3 parity | shipped |
+|---|---|---|---|---|---|
+| base (int8 dec) | 32.0 / 56.4 | **25.3 / 39.2** | 31.1 / 46.1 | 43/49 (0.x: 14/49) | yes, `whisper-base-v2.aimodel` (147 MB, 0.26 GB) |
+| base.en (int8 dec) | 40.3 / 64.4 | **26.8 / 43.4** | 28.0 / 46.6 | 19/23 (0.x: 11/23) | yes, `whisper-base.en-v2.aimodel` (147 MB, 0.26 GB) |
+| small (int8 dec) | 66.1 / 112.9 | 65.4 / 101.4 | 70.3 / 101.3 | 47/49 | no (0.1 ms over on 25.7 s) |
+| small (int4-b32 dec) | | 61.4 / 99.1 | | 12/49 | no (accuracy) |
+| small (int4 except lm_head) | | 62.8 / 100.4 | 70.0 / 101.0 | 30/49 | no (accuracy) |
+| medium (int8 dec) | 163.9 / 313.0 | 166.8 / 275.4 | 167.9 / 253.3 | | no |
+| medium (int4-b32 dec) | | 157.1 / 260.4 | | | no |
+| large-v3 (int8 dec) | 288.6 / 470.3 | 293.0 / 486.3 | 295.6 / 418.0 | | no |
+| large-v3 (int4-b32 dec) | | 271.3 / 430.3 | | | no |
+| large-v3-turbo (int8 dec) | 122.6 / 153.3 | 121.5 / 149.5 | | | v2 kept |
+
+Where the loop stops helping: once encoding is gone the decoder is GPU-bound at
+~0.09 ms (base, int8), 0.15 (small), 0.19 (medium) and 0.21–0.23 ms (large-v3) per decoder
+layer-step — serial small kernels, not bandwidth (large-v3 int8 reads ~0.9 GB per step in
+7.5 ms). mlx-whisper's 4-bit large-v3 runs ~5.1 ms per step against our 6.7 (int4) / 7.5
+(int8). Our encoders stay faster (large-v3 98 ms; MLX's fixed cost is ~170 ms), so the
+10 s clip wins and the 25.7 s clip loses. Tried without gain: per-layer loop-carried caches
+with the new row scattered first (no concat; 329 vs 326 ms for 48 large-v3 steps), an
+in-loop `torch.cond` that attends over 64 cache rows while i < 64 (324 vs 326 ms),
+int8 encoder (small: 16.6 vs 16.1 ms), fp16 lm_head with int8 layers (base: 22/23 English
+parity, +4 ms).
+
 ## Self-contained asset
 
 `convert.py` writes two files INSIDE the `.aimodel` dir so the runtime needs no

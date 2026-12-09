@@ -253,8 +253,18 @@ def _patch_branch_conversion():
             return g
         return {k: w(v) for k, v in d.items()}
 
+    def nested(higher, branch_module):
+        # a cond / while_loop nested in a branch keeps its subgraphs on the BRANCH module
+        # (coreai-torch looks them up on the top-level module: "no attribute 'true_graph_0'")
+        def w(f):
+            def g(values, node, *, graph_module, user_defined_resolver=None):
+                return f(values, node, graph_module=branch_module, user_defined_resolver=user_defined_resolver)
+            return g
+        return {k: w(v) for k, v in higher.items()}
+
     def patched(branch_module, operand_values, graph_module, aten, higher, user=None, custom=None):
-        return orig(branch_module, operand_values, graph_module, wrap(aten), higher, wrap(user), wrap(custom))
+        return orig(branch_module, operand_values, graph_module, wrap(aten), nested(higher, branch_module),
+                    wrap(user), wrap(custom))
 
     patched._voixful_patched = True
     A.convert_branch_subgraph = patched
@@ -318,9 +328,8 @@ class WhisperDecodeLoop(WhisperDecodeK):
         def cond(i, stop, seq, kc, vc):
             return ((i < limit) & (stop == 0)).any()
 
-        def body(i, stop, seq, kc, vc):
-            tok = torch.gather(seq, 0, i).to(torch.int64)                                 # [1]
-            x = self.embed(tok) + F.embedding(i.to(torch.int64), self.pos_table)          # [1,d]
+        def layers(i, x, kc, vc):
+            """The decoder stack at position i (cache rows < i plus its own new row)."""
             mask = torch.cat([(arange_m < i).view(1, 1, 1, M), torch.ones(1, 1, 1, 1, dtype=torch.bool)], dim=-1)
             nks, nvs = [], []
             for li in range(L):
@@ -335,10 +344,16 @@ class WhisperDecodeLoop(WhisperDecodeK):
                 o = F.scaled_dot_product_attention(q, cross_k[li:li + 1], cross_v[li:li + 1], scale=scale)
                 x = x + self.co[li](o.view(1, hidden))
                 x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+            return x, torch.cat(nks, 0), torch.cat(nvs, 0)
+
+        def body(i, stop, seq, kc, vc):
+            tok = torch.gather(seq, 0, i).to(torch.int64)                                 # [1]
+            x = self.embed(tok) + F.embedding(i.to(torch.int64), self.pos_table)          # [1,d]
+            x, nk, nv = layers(i, x, kc, vc)
             nxt = self._greedy(x).to(torch.int32)                                          # [1]
             idx = i.view(1, 1, 1, 1).expand(L, H, 1, D).to(torch.int64)
-            kc = kc.scatter(2, idx, torch.cat(nks, 0))
-            vc = vc.scatter(2, idx, torch.cat(nvs, 0))
+            kc = kc.scatter(2, idx, nk)
+            vc = vc.scatter(2, idx, nv)
             gen = (i + 1) >= nforced
             seq = torch.where(gen & (arange_m == i + 1), nxt, seq)
             return i + 1, (gen & (nxt == self.eot)).to(torch.int32), seq, kc, vc
@@ -370,14 +385,30 @@ LOOP_LINEARS = ["qkv", "o", "cq", "co", "fc1", "fc2", "lm_head"]
 
 
 def quantize_loop_int8_b32(loop: WhisperDecodeLoop, model, eot: int, t_enc: int,
-                           keep: tuple[str, ...] = ()) -> WhisperDecodeLoop:
+                           keep: tuple[str, ...] = (), dtype=torch.int8) -> WhisperDecodeLoop:
     """coreai_opt cannot trace `while_loop`: quantize a one-step module built from the
     same checkpoint and graft its int8-b32 Linears into the loop module (except the
     groups named in `keep`, which stay fp16)."""
     step = WhisperDecodeK(model, 1, loop.M, eot, t_enc).eval().half()
-    step = quantize_int8_b32(step, decode_example(step))
+    step = quantize_int8_b32(step, decode_example(step), dtype=dtype)
     for name in [n for n in LOOP_LINEARS if n not in keep]:
         setattr(loop, name, getattr(step, name))
+    return loop
+
+
+def quantize_loop_groups(loop: WhisperDecodeLoop, model, eot: int, t_enc: int, int4: tuple[str, ...]) -> WhisperDecodeLoop:
+    """int8-b32 on every decoder Linear group except those in `int4` (int4-b32)."""
+    import copy
+
+    # a pristine copy first: the step modules share the checkpoint's Linears, which a
+    # quantization pass parametrizes in place
+    pristine = copy.deepcopy(model) if int4 else None
+    loop = quantize_loop_int8_b32(loop, model, eot, t_enc)
+    if int4:
+        step = WhisperDecodeK(pristine, 1, loop.M, eot, t_enc).eval().half()
+        step = quantize_int8_b32(step, decode_example(step), dtype=torch.int4)
+        for name in int4:
+            setattr(loop, name, getattr(step, name))
     return loop
 
 
@@ -390,13 +421,13 @@ def prefill_example(m: WhisperPrefillK):
 PREFILL_INPUTS = ["toks", "cross_k", "cross_v"]
 
 
-def quantize_int8_b32(module: nn.Module, example: tuple, block: int = 32) -> nn.Module:
-    """int8 weights, one scale per `block` input channels, on every Linear
-    (the token-embedding table and the convs stay float)."""
+def quantize_int8_b32(module: nn.Module, example: tuple, block: int = 32, dtype=torch.int8) -> nn.Module:
+    """int8 (or `dtype`=torch.int4) weights, one scale per `block` input channels, on
+    every Linear (the token-embedding table and the convs stay float)."""
     from coreai_opt.quantization import ExecutionMode, ModuleQuantizerConfig, Quantizer, QuantizerConfig
     from coreai_opt.quantization.spec import PerBlockGranularity, QuantizationScheme, QuantizationSpec
 
-    spec = QuantizationSpec(dtype=torch.int8, qscheme=QuantizationScheme.SYMMETRIC,
+    spec = QuantizationSpec(dtype=dtype, qscheme=QuantizationScheme.SYMMETRIC,
                             granularity=PerBlockGranularity(axis=None, block_size=block))
     cfg = QuantizerConfig(global_config=ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None,
                                                               op_state_spec={"weight": spec}),

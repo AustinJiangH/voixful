@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 import coreai_torch
+import torch
 
 from .export import (
     encoder_example,
@@ -169,8 +170,11 @@ def main(argv: list[str] | None = None) -> int:
                              "parallel pass; P = the checkpoint's prompt length); 0 = no")
     parser.add_argument("--enc-quantize", choices=["none", "int8-b32"], default="none",
                         help="v2 encoder Linears (fp16 otherwise)")
-    parser.add_argument("--dec-quantize", choices=["none", "int8-b32"], default="none",
+    parser.add_argument("--dec-quantize", choices=["none", "int8-b32", "int4-b32"], default="none",
                         help="v2 decoder Linears (fp16 otherwise; the tied embedding stays fp16)")
+    parser.add_argument("--dec-int4", default="",
+                        help="v3 with --dec-quantize int8-b32: comma-separated decoder Linear groups "
+                             "quantized int4-b32 instead (e.g. fc1,fc2)")
     parser.add_argument("--dec-keep-fp16", default="",
                         help="v3 with --dec-quantize int8-b32: comma-separated decoder Linear groups "
                              "kept fp16 (qkv,o,cq,co,fc1,fc2,lm_head)")
@@ -308,7 +312,8 @@ def _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model
         manifest.update({"graph": args.graph, "kv_dtype": "float16",
                          **({"decode_unroll": args.unroll} if args.graph == "v2" else {}),
                          "encoder_quantize": args.enc_quantize, "decoder_quantize": args.dec_quantize,
-                         **({"decoder_fp16": args.dec_keep_fp16} if args.dec_keep_fp16 else {})})
+                         **({"decoder_fp16": args.dec_keep_fp16} if args.dec_keep_fp16 else {}),
+                         **({"decoder_int4": args.dec_int4} if args.dec_int4 else {})})
         (output_path / "whisper.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -332,9 +337,15 @@ def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_pat
         loop = WhisperDecodeLoop(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0).eval().half()
         if args.enc_quantize == "int8-b32":
             enc = quantize_int8_b32(enc, encode_example(n_mels, mel_frames))
-        if args.dec_quantize == "int8-b32":
+        if args.dec_quantize in ("int8-b32", "int4-b32"):
             keep = tuple(x for x in args.dec_keep_fp16.split(",") if x)
-            loop = quantize_loop_int8_b32(loop, model, eot, t_enc, keep)
+            dtype = torch.int4 if args.dec_quantize == "int4-b32" else torch.int8
+            int4 = tuple(x for x in args.dec_int4.split(",") if x)
+            if int4:
+                from .fast import quantize_loop_groups
+                loop = quantize_loop_groups(loop, model, eot, t_enc, int4)
+            else:
+                loop = quantize_loop_int8_b32(loop, model, eot, t_enc, keep, dtype)
         converter = coreai_torch.TorchConverter()
         add_fn(converter, enc, encode_example(n_mels, mel_frames), "whisper_encode_kv",
                ["input_features"], ["cross_k", "cross_v"])

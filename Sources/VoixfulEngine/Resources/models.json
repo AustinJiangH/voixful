@@ -452,20 +452,20 @@
         "su"
       ],
       "params": "74M",
-      "convertedSizeMB": 212,
+      "convertedSizeMB": 147,
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
       "speed": 7,
-      "shortDescription": "Smallest practical Whisper; fastest decode (~0.25s), modest English WER. Multilingual (99 langs).",
+      "shortDescription": "Smallest practical Whisper; fastest decode (~0.04 s per 25 s pass), modest English WER. Multilingual (99 langs).",
       "wer": 12.8,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v3 --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels). Warm pass on GPU, M5 Pro: 25 ms for a 10 s clip, 39 ms for 25.7 s (mlx-whisper 0.4.3, whisper-base-mlx-4bit, no timestamps: 31 / 46 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 43/49 clips in 14 languages (0.x palette4: 14/49). English path verified end-to-end; `languages` reflects Whisper's multilingual capability. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-base",
         "revision": "main",
-        "assetName": "whisper-base-palette4.aimodel"
+        "assetName": "whisper-base-v2.aimodel"
       }
     },
     {
@@ -479,20 +479,20 @@
         "en"
       ],
       "params": "74M",
-      "convertedSizeMB": 212,
+      "convertedSizeMB": 147,
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
       "speed": 7,
-      "shortDescription": "English-only Whisper base — same tiny footprint and fast decode (~0.13s), better English WER than multilingual base.",
+      "shortDescription": "English-only Whisper base — same tiny footprint and fast decode (~0.04 s per 25 s pass), better English WER than multilingual base.",
       "wer": 10.33,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "English-only (`.en`) checkpoint: the decoder is primed with [<|startoftranscript|>, <|notimestamps|>] (no language, no task token) per the checkpoint's forced_decoder_ids — the multilingual [sot, <|en|>, <|transcribe|>, notimestamps] prompt is off-distribution here. Published (palette4) to Hugging Face. wer is the Open ASR Leaderboard 8-dataset English composite average for openai/whisper-base.en.",
+      "notes": "v2 asset (convert/whisper --graph v3 --dec-quantize int8-b32): fp16 encoder that also computes the decoder's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels). Warm pass on GPU, M5 Pro: 27 ms for a 10 s clip, 43 ms for 25.7 s (mlx-whisper 0.4.3, whisper-base.en-mlx-4bit, no timestamps: 28 / 47 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 19/23 English clips (0.x palette4: 11/23). English-only (`.en`) checkpoint: the decoder is primed with [<|startoftranscript|>, <|notimestamps|>] (no language, no task token) per the checkpoint's forced_decoder_ids. wer is the Open ASR Leaderboard 8-dataset English composite average for openai/whisper-base.en. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-base.en",
         "revision": "main",
-        "assetName": "whisper-base.en-palette4.aimodel"
+        "assetName": "whisper-base.en-v2.aimodel"
       }
     },
     {

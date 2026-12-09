@@ -186,10 +186,13 @@ final class ModelRegistryTests: XCTestCase {
     /// Transcribe 2 (int8 fused-op encoder, fp16 decoder companion, timestamp
     /// heads — convert/cohere-transcribe-2/README.md), Parakeet v2/v3 (fp16
     /// int8-b32 fused-op encoder + CPU decode sidecar — convert/parakeet-tdt)
-    /// and Whisper Large v3 Turbo (cross K/V once, 8 decoder steps per
-    /// dispatch, prompt prefill — convert/whisper).
+    /// Whisper Large v3 Turbo (cross K/V once, 8 decoder steps per
+    /// dispatch, prompt prefill — convert/whisper) and Whisper Base / Base
+    /// English (the same with the whole decode as one in-graph while loop,
+    /// convert/whisper `--graph v3`).
     static let v2Models: Set<String> = [
         "parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v3", "whisper-large-v3-turbo",
+        "whisper-base", "whisper-base.en",
     ]
 
     func testAssetNameFollowsConvention() throws {
