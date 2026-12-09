@@ -13,7 +13,7 @@
 //   parakeet-tdt-0.6b-v3-palette4.aimodel
 //   cohere-transcribe-03-2026-palette4.aimodel
 //   qwen3-asr-0.6b-palette4.aimodel / qwen3-asr-1.7b-palette4.aimodel
-//   cohere-transcribe-2.0-nano-palette8.aimodel / cohere-transcribe-2.0-palette8.aimodel
+//   cohere-transcribe-2.0-nano-v2.aimodel / cohere-transcribe-2.0-v2.aimodel
 
 import AVFoundation
 import XCTest
@@ -28,8 +28,8 @@ final class BackendIntegrationTests: XCTestCase {
     static let cohere = "cohere-transcribe-03-2026-palette4.aimodel"
     static let qwen3_06 = "qwen3-asr-0.6b-palette4.aimodel"
     static let qwen3_17 = "qwen3-asr-1.7b-palette4.aimodel"
-    static let cohere2Nano = "cohere-transcribe-2.0-nano-palette8.aimodel"
-    static let cohere2 = "cohere-transcribe-2.0-palette8.aimodel"
+    static let cohere2Nano = "cohere-transcribe-2.0-nano-v2.aimodel"
+    static let cohere2 = "cohere-transcribe-2.0-v2.aimodel"
     /// The published Parakeet v3 build, which ships the CPU-decode sidecar
     /// (`<asset>.transducer.bin`) — the only thing vocab is validated against
     /// since the engine went vocab-agnostic.

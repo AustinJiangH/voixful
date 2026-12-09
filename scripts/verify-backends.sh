@@ -20,7 +20,7 @@
 #   qwen3-asr-0.6b-palette4.aimodel
 #   qwen3-asr-1.7b-palette4.aimodel
 #   granite-speech-5.0-2b-palette4.aimodel
-#   cohere-transcribe-2.0-nano-palette8.aimodel / cohere-transcribe-2.0-palette8.aimodel
+#   cohere-transcribe-2.0-nano-v2.aimodel / cohere-transcribe-2.0-v2.aimodel
 #     (Cohere Transcribe 2 ships palette8 — chosen by measurement)
 #
 # Builds release if needed, runs each present backend on fixtures/sample.wav, and
@@ -41,8 +41,8 @@ WHISPER="whisper-base-palette4.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
 GRANITE5="granite-speech-5.0-2b-palette4.aimodel"
-COHERE2_NANO="cohere-transcribe-2.0-nano-palette8.aimodel"
-COHERE2="cohere-transcribe-2.0-palette8.aimodel"
+COHERE2_NANO="cohere-transcribe-2.0-nano-v2.aimodel"
+COHERE2="cohere-transcribe-2.0-v2.aimodel"
 WAV="fixtures/sample.wav"
 BIN=".build/release/voixful"
 
