@@ -192,7 +192,7 @@ final class ModelRegistryTests: XCTestCase {
     /// convert/whisper `--graph v3`).
     static let v2Models: Set<String> = [
         "parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v3", "whisper-large-v3-turbo",
-        "whisper-base", "whisper-base.en",
+        "whisper-base", "whisper-base.en", "granite-speech-5.0-470m-turboctc",
     ]
 
     func testAssetNameFollowsConvention() throws {

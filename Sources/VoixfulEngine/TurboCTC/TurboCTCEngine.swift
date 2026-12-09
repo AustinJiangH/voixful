@@ -8,8 +8,10 @@
 // the CTC collapse (unique-consecutive, drop blank) and the byte-level BPE
 // detokenize (shared with Granite NAR).
 //
-// Output is lowercase without punctuation (plain CTC; numbers are normalized,
-// e.g. "12%"). Window table and blank id come from the asset's turboctc.json;
+// The palette4 asset (checkpoint before IBM's 2026-10-21 re-release) outputs
+// lowercase text without punctuation; v2 assets (current checkpoint, SentencePiece
+// vocabulary flattened to the same raw-byte table) are cased and punctuated.
+// Same graph contract either way. Window table and blank id come from the asset's turboctc.json;
 // tokens.json is the per-id raw-byte table (both bundled at convert time, so
 // the specialize cache keys on the final asset contents).
 

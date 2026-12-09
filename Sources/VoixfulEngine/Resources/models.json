@@ -261,11 +261,11 @@
         "en"
       ],
       "params": "0.47B",
-      "convertedSizeMB": 260,
+      "convertedSizeMB": 566,
       "singlePassWindowSeconds": 30,
       "accuracy": 9,
       "speed": 9,
-      "shortDescription": "Near-best accuracy at Parakeet size; lowercase, no punctuation.",
+      "shortDescription": "Near-best accuracy at Parakeet size; cased and punctuated (~10–20 ms passes).",
       "wer": 5.0,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
@@ -273,8 +273,9 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-granite-speech-5.0-470m-turboctc",
         "revision": "main",
-        "assetName": "granite-speech-5.0-470m-turboctc-palette4.aimodel"
-      }
+        "assetName": "granite-speech-5.0-470m-turboctc-v2.aimodel",
+      "notes": "v2 asset (convert/granite-turboctc --graph v2 --quantize int8-b32), built from the current upstream checkpoint (re-released 2026-10-21: cased, punctuated output with a SentencePiece vocabulary; the palette4 asset predates it and is lowercase without punctuation): fp16 conformer with int8 weights (one scale per 32 input channels), fused q/k/v and block attention as one composite SDPA with Shaw's relative-position term as the mask, BatchNorm folded, fp32 front-end in-graph. Warm pass on GPU, M5 Pro: 10 ms for a 10 s clip, 21 ms for 25.7 s (mlx-audio 0.6.10 bf16: 14 / 24 ms). Text-identical to the upstream fp32 pipeline on 21/23 English clips (palette4: 0/23 against the current checkpoint). convertedSizeMB is measured (du -sm)."
+    }
     },
     {
       "id": "cohere-transcribe-03-2026",
