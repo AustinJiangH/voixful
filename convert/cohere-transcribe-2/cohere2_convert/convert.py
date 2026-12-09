@@ -41,7 +41,7 @@ from .models import (
 from .pipeline import EOS, TorchPipeline
 from .reference import LANGUAGES, MODES, load_model, load_wav, mel_filters, model_id, prompt_ids
 
-DEFAULT_WINDOWS = [800, 1600, 3500]   # mel frames: 8 s / 16 s / 35 s (upstream max_audio_clip_s)
+DEFAULT_WINDOWS = [500, 800, 1200, 1800, 2600, 3500]   # mel frames: 5-35 s (35 s = upstream max_audio_clip_s)
 DEFAULT_MODE = "clean"
 PRESETS = {"palette4": "w4", "palette6": "w6", "palette8": "w8"}
 _BYTE = re.compile(r"^<0x([0-9A-Fa-f]{2})>$")

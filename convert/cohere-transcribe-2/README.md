@@ -15,6 +15,13 @@ not gated. This is a different architecture from `convert/cohere-transcribe`
 > as `AustinJiangH/voixful-cohere-transcribe-2.0-nano` and
 > `AustinJiangH/voixful-cohere-transcribe-2.0` (repo root = the `.aimodel`
 > contents; both `models.json` entries are downloadable).
+>
+> **v2 builds** (not published): `cohere-transcribe-2.0-nano-v2.aimodel` (610 MB)
+> and `cohere-transcribe-2.0-v2.aimodel` (2443 MB) — the [fast encoder](#fast-encoder-v2)
+> (composite ops, fused weights, int8 per-32-block weights) in six windows, the
+> fused decoder companion with prompt prefill, and split word-timestamp heads,
+> all in one asset directory. Faster than mlx-audio on both sizes; see
+> [Fast encoder (v2)](#fast-encoder-v2).
 
 ## Architecture (`model_type: cohere_asr_v2`, transformers ≥ 5.27)
 
@@ -33,9 +40,12 @@ exported only with `--alignment-heads` (see [Word timestamps](#word-timestamps))
 ## `.aimodel` entrypoints (the detection + engine contract)
 
 ```
-encode_<F>(mel [1,128,F] f32, length [1] i32)            # F = 800 / 1600 / 3500 mel frames (8 / 16 / 35 s)
+encode_<F>(mel [1,128,F] f32, length [1] i32)            # v2: F = 500/800/1200/1800/2600/3500 (5-35 s);
+                                                         # 0.5.0 assets: 800/1600/3500
     -> cross_k, cross_v [L, 8, 438, 128] f16             # every decoder layer's cross-attn K/V (k_norm applied),
                                                          # zero-padded to the 35 s window's 438 frames
+    [-> h_ts, h_wb [1, T, hidden] f16]                   # v2 with timestamp heads: outputs of encoder blocks
+                                                         # word_timestamp_layer / word_boundary_layer (T = enc frames)
 step_cohere2(tok [1] i32, pos [1] i32, enc_len [1] i32, cross_k, cross_v)
     + states k_cache / v_cache [L, 4, 512, 128] f16      # one-hot blend writes
     -> token [1] i32                                     # greedy argmax in-graph
@@ -50,6 +60,16 @@ decode_k8(toks [8] i32, nforced [1] i32, pos [1] i32, enc_len [1] i32,
           k_cache, v_cache [L, 4, 512, 128] f16)          # plain inputs, read-only
     -> tokens [8] i32,                                   # argmax after each of the 8 steps
        new_k, new_v [L, 4, 8, 128] f16                   # this dispatch's cache rows (host copies them in at pos)
+prefill_p6k8(toks [6] i32, enc_len [1] i32, cross_k, cross_v)   # v2: the prompt in one parallel pass + 8 steps
+    -> tokens [9] i32, new_k, new_v [L, 4, 14, 128] f16  # predictions for positions 6..14; cache rows 0..13
+```
+
+Optional timestamp companion, `timestamps.aimodel/` (v2, `--alignment-heads` with
+the default `--timestamp-layout split`; see [Word timestamps](#word-timestamps)):
+
+```
+heads_<F>(h_ts, h_wb [1, T, hidden] f16, mel [1,128,F] f32, length [1] i32)
+    -> ctc_logprobs [1, T, 14965] f16, boundary [1, F, 2] f32
 ```
 
 `step_cohere2` is the detection key (`ModelBackend.classify` checks it before the
@@ -98,17 +118,135 @@ uv pip install --pre "coreai-opt>=0.2.1"
 ## Convert
 
 ```sh
-python -m cohere2_convert.convert --model nano \
+# v2 (everything in one asset directory; ~15 min Nano, ~35 min 2.0 on an M5 Pro)
+python -m cohere2_convert.convert --model nano --alignment-heads palette8 --decoder-companion --skip-check \
+    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-v2.aimodel
+python -m cohere2_convert.convert --model 2.0 --alignment-heads palette8 --decoder-companion --skip-check \
+    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-v2.aimodel
+# the published 0.5.0 builds
+python -m cohere2_convert.convert --model nano --encoder-graph legacy --quantize palette8 \
     --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8.aimodel
-python -m cohere2_convert.convert --model 2.0 \
-    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-palette8.aimodel
 ```
 
-Options: `--windows 800,1600,3500`, `--quantize none|palette4|palette6|palette8`
-(encoder + projector; default palette8), `--conv-quantize auto|same|none|palette*`, `--decoder-quantize same|none|palette4|palette6|palette8`
+Options: `--windows 500,800,1200,1800,2600,3500` (default), `--encoder-graph fast|legacy`
+(default fast), `--quantize int8-b32|int8|none|palette4|palette6|palette8` (encoder +
+projector; default int8-b32, int8 only with the fast graph), `--decoder-companion`
+(also write `decoder.aimodel/`), `--alignment-heads off|none|palette*`,
+`--timestamp-layout split|fused` (fused = the earlier `encode_ts_<F>` functions),
+`--skip-check` (skip the torch self-check, ~1.5 s per token with palettized modules;
+check on device with `parity.py` instead), `--conv-quantize auto|same|none|palette*`, `--decoder-quantize same|none|palette4|palette6|palette8`
 (decoder incl. its cross-attention K/V projections), `--check-wav` (default: the
 calibration clips), `--no-export`. The converter refuses to overwrite an existing
 output (a stale `coreai-cache` specialization would decode garbage).
+
+## Fast encoder (v2)
+
+`fast_encoder.py` rebuilds `encode_<F>` the way the fast decoder was built: the
+Core AI GPU path encodes every op on the CPU, so op count matters as much as FLOPs.
+
+- every RMSNorm is the composite `rms_norm` (fp32 accumulation inside), the
+  per-head q and k norms of a block are one composite over `[1, 2H, T, D]`;
+- self-attention is `F.scaled_dot_product_attention` → composite
+  `scaled_dot_product_attention`;
+- q/k/v, each SwiGLU's gate/up and every decoder layer's cross-attention K and V
+  are single Linears; the macaron 0.5 is folded into `down_proj`, BatchNorm into
+  the depthwise conv; the conv module's pointwise convs are Linears (no layout
+  transposes);
+- fp16 activations; weights int8 with one scale per 32 input channels
+  (`--quantize int8-b32`; the k9 depthwise convs and the subsampler stay fp16);
+- the block outputs the alignment heads read are explicit outputs (`taps`) —
+  no more swapping `models.rms_norm` during export.
+
+Same math as `Cohere2EncoderForCoreAI` (fp32 torch: cross K/V within fp16
+rounding). Measurements: M5 Pro, GPU (`.neuralEngine` placement runs the same
+Metal path: identical timings within noise), warm, `c2bench`-style interleaved
+runs on an idle machine, best / median ms over 15 passes. Clips: FLEURS
+`en_us-1671__row_000110` (10.0 s) and `en_us-1852__row_000300` (25.7 s),
+`en`, clean mode. mlx-audio 0.6.10, bf16, dither 0, same clips, one
+encode + greedy loop per pass (`generate`'s body); "per token" = decode time /
+generated tokens (Voixful's includes the prompt and up to 7 tokens past EOS).
+
+| | encode | per token | total |
+|---|---|---|---|
+| Nano 10 s: MLX | 21.1 / 21.8 | 1.08 / 1.08 | 59.0 / 60.0 |
+| Nano 10 s: 0.5.1 `-dec16` | 39.2 / 39.6 | 1.49 / 1.53 | 93.1 / 94.2 |
+| **Nano 10 s: v2** | **11.7 / 12.3** | **1.18 / 1.20** | **54.1 / 55.9** |
+| Nano 25.7 s: MLX | 32.5 / 33.0 | 1.09 / 1.09 | 103.2 / 104.0 |
+| Nano 25.7 s: 0.5.1 `-dec16` | 73.6 / 74.0 | 1.22 / 1.24 | 156.8 / 157.9 |
+| **Nano 25.7 s: v2** | **16.9 / 17.2** | **1.14 / 1.15** | **94.0 / 95.5** |
+| 2.0 10 s: MLX | 63.7 / 65.2 | 1.77 / 1.79 | 126.0 / 128.1 |
+| 2.0 10 s: 0.5.1 `-dec16` | 180.8 / 182.2 | 2.68 / 2.72 | 276.5 / 278.5 |
+| **2.0 10 s: v2** | **46.1 / 46.6** | **2.10 / 2.17** | **120.8 / 123.5** |
+| 2.0 25.7 s: MLX | 117.6 / 118.6 | 1.77 / 1.80 | 229.2 / 233.0 |
+| 2.0 25.7 s: 0.5.1 `-dec16` | 328.5 / 331.3 | 2.24 / 2.29 | 474.0 / 478.1 |
+| **2.0 25.7 s: v2** | **74.2 / 75.1** | **1.87 / 1.91** | **195.7 / 197.5** |
+
+What each step bought (encode ms, same clips; earlier steps measured with the
+old 800/1600/3500 windows, so the 10 s clip ran in the 16 s window and the 25.7 s
+one in the 35 s window):
+
+| encoder | Nano 10 s / 25.7 s | 2.0 10 s / 25.7 s |
+|---|---|---|
+| 0.5.0 graph, palette8 | 39 / 74 | 181 / 329 |
+| fast graph, fp16 | 11.1 / 20.0 | 43.4 / 81.5 |
+| fast graph, int8-b32 (same windows) | 12.6 / 21.9 | — |
+| + windows 12 s / 26 s (v2) | 11.7 / 16.9 | 46.1 / 74.2 |
+
+The Nano encoder is overhead-bound below ~16 s (≈9 ms at 3 s, 12 ms at 16 s,
+21 ms at 35 s); the 2.0 encoder costs ≈24 ms + 1.8 ms per second of window.
+
+**Precision**, by measurement (fast graph; token-exact vs upstream on the 29 clips,
+encode ms at the 16 s / 35 s windows):
+
+| weights | Nano exact | 2.0 exact | Nano encode | 2.0 encode (12 / 26 / 35 s) | memory |
+|---|---|---|---|---|---|
+| fp16 | 29/29 | 28/29¹ | 12.1 / 20.6 | 46 (16 s) / — / 86 | **duplicated per function** at specialization: 2.0 with 3 windows = 11 GB of specialized weights, 24 GB RSS |
+| int8 per channel | 27/29 | — | ≈ fp16 | — | shared (Nano RSS 1.3 GB) |
+| **int8, 32-channel blocks** | **28/29** | **29/29** | 12.6 / 21.9 | 44.8 / 72.8 / 88.1 | shared |
+| palette8 (k-means LUT) | 26/29 | — | 16.2 / 25.1 | 53.5 / 84.9 / 101.3 | shared |
+
+¹ fp16 encoder + fused decoder, before the int8 choice. Palettizing the fast graph
+takes 14 s (Nano) / 47 s (2.0); int8 18 s / ~1 min. The one Nano diff is a
+Chinese "。" read as "，" (WER 0); the earlier companion diffs (pl on Nano; the
+dropped Japanese comma and "p.n.e." on 2.0) are gone.
+
+**Windows.** Each encoder function adds ~1.4 s (Nano) / ~3-4 s (2.0) to the
+one-time specialization, ~0.3 / 0.8 s to its (background, prewarmed) load and
+a little resident memory; weights are shared. Dictation is mostly 2–25 s, so six
+windows — 5 / 8 / 12 / 18 / 26 / 35 s — pad 2–25 s audio by ~3 s on average
+(the old three windows: ~8 s, i.e. ~14 ms more 2.0 encoder per pass). Twelve
+windows were tried: 25 functions made each load 1.3 s, the cold specialization
+37 s and the Nano footprint 2.3 GB, for ~1 s less padding. An `encode_ts_<F>`
+per window doubled the function count the same way (Nano: footprint 0.9 →
+1.5 GB, cold specialization 10 → 20 s even when timestamps are never used), hence
+the split timestamp layout (see [Word timestamps](#word-timestamps)). A
+dynamic-length encoder exports (mel frames = 8·t) but compiles each new length
+on first use (0.4–1 s), so it is no substitute.
+
+**Cost of the v2 assets** (measured):
+
+| | size | peak footprint (plain) | RSS | first-ever specialization | load per encode function (warm cache) |
+|---|---|---|---|---|---|
+| Nano 0.5.1 `-dec16` | 573 MB | 0.86 GB | 1.1 GB | 5.9–6.5 s | 0.22 s |
+| **Nano v2** | **610 MB** (main 451 + decoder 146 + timestamps 13) | **0.82 GB** | 1.7 GB | 7.8–10.8 s | 0.29–0.31 s |
+| 2.0 0.5.1 `-dec16` | 2.2 GB | 1.05 GB | 4.7 GB | 14.3–16.3 s | 0.62 s |
+| **2.0 v2** | **2443 MB** (main 2163 + 259 + 21) | **2.75 GB** | 7.5 GB | 30 s | 0.83 s |
+
+The 2.0 footprint grew because the fast graph's quantized weights live in GPU-owned
+memory (`footprint`: 1.8 GB "owned physical footprint (graphics)" vs 0.24 GB for
+the 0.5.0 graph, whose palettized weights stayed file-mapped); a palette8 build of
+the fast graph measured 2.47 GB, so int8 is not the cause. The first timestamp
+request loads one `heads_<F>` (peak footprint +0.7 GB on 2.0 / +0.5 GB on Nano
+while it compiles). CPU placement (reference only): Nano v2 10 s / 25.7 s total
+742 / 1280 ms.
+
+Profile of what remains vs MLX: the encoder is 1.4–1.9× faster than MLX on both
+sizes. Decoder steps cost the same as MLX's tokens (Nano ~1.05 ms per step, CPU
+op encoding bound — a `sample` of the decode loop shows 94 % of the engine thread inside
+`MPSGraphExecutable encode…` / `GPURegionRuntime::encodeOp` and 6 % in
+`waitUntilCompleted`); Voixful's per-token
+figure is higher only because a `decode_k8` dispatch runs up to 7 steps past
+EOS. Mel on the host is 1.6 / 3.2 ms (10 / 25.7 s).
 
 ## Fast decoder (`decoder.aimodel`)
 
@@ -154,6 +292,8 @@ What the companion does, all measured on Nano on GPU, uncontended, ms per token:
 | K = 4 / 16 instead of 8 | 2.5–3.3 / 2.9–3.5 (no better; K = 8 also bounds the overrun past EOS to ≤ 7 tokens) |
 | hand-grouped GQA matmuls + `F.rms_norm` (no composites) | 5.3 (rejected: more kernels) |
 | chained async `encode` of `step_cohere2` (no host sync per step) | 3.3–3.7 (not adopted: needs on-device state writes) |
+| v2: + fused q/k/v, gate/up and q/k-norm weights (`--graph fused`) | 1.48 vs 1.56 interleaved (10 s clip) |
+| v2: + `prefill_p6k8` (prompt in one parallel pass; 10 s clip: 5 dispatches instead of 6) | 1.18–1.20 (2.0: 2.10, was 2.68) |
 
 For reference, mlx-audio 0.6.10 runs the same model in bf16 at 1.7 ms/token
 (8-bit: 1.2–1.4). The remaining gap is Core AI's per-op CPU encoding: ~400
@@ -340,9 +480,31 @@ What we see:
 
 ## Word timestamps
 
-`--alignment-heads palette8` (default `off`) also exports, per window,
-`encode_ts_<F>`: `encode_<F>` plus upstream's two alignment heads, sharing the
-encoder weights, with two more outputs:
+**v2 (split layout, the default with the fast encoder).** `--alignment-heads palette8`
+makes every `encode_<F>` also return the outputs of encoder blocks
+`word_timestamp_layer` / `word_boundary_layer` (`h_ts`, `h_wb`, fp16) and writes
+the heads alone as `heads_<F>` into `timestamps.aimodel/` (13 MB Nano, 21 MB
+2.0); `cohere2_alignment.json` says `"mode": "split"`. Plain passes return the
+two tensors and ignore them (no measurable cost); a timestamp pass adds one small
+dispatch: +5-6 ms on 5.5 s, +15 ms on 25.7 s (both sizes; warm, idle M5 Pro,
+best of 10). The heads load on first timestamp use, not in prewarm. The taps
+are explicit outputs of the fast encoder graph, so the export no longer swaps
+`models.rms_norm`. Accuracy (same test, v2 assets):
+
+| | Nano v2 | 2.0 v2 |
+|---|---|---|
+| all (2338 / 2296 boundaries) | 0 / 5 / 370 (99 %) | 0 / 5 / 480 (99 %) |
+| en | 0 / 10 / 100 (99 %) | 0 / 10 / 100 (99 %) |
+| zh | 0 / 5 / 320 (98 %) | 0 / 5 / 480 (96 %) |
+| ja | 0 / 160 / 240 (92 %) | 0 / 80 / 240 (94 %) |
+| other 11 languages | 0 / 0-10 / <= 10, one 370 (pl) | 0 / 0-10 / <= 80 |
+
+Nano improved (the 990 ms vi outlier is gone, ja 84 → 92 %); 2.0 is unchanged
+except Japanese (99 → 94 % within 40 ms, the fp16 near-tie effect below).
+
+**0.5.1 layout (`--timestamp-layout fused`, and the earlier `-ts` builds).**
+Per window, `encode_ts_<F>`: `encode_<F>` plus upstream's two alignment heads,
+sharing the encoder weights, with two more outputs:
 
 ```
 encode_ts_<F>(mel, length) -> cross_k, cross_v          # identical to encode_<F>

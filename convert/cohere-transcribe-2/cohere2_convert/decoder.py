@@ -36,7 +36,7 @@ from .models import (PRESCALE_ATTR, Cohere2FastDecodeForCoreAI, Cohere2FusedDeco
 from .pipeline import TorchPipeline
 from .reference import load_model, load_wav, mel_filters, prompt_ids
 
-DEFAULT_WINDOWS = [800, 1600, 3500]
+DEFAULT_WINDOWS = [500, 800, 1200, 1800, 2600, 3500]
 
 
 def main(argv: list[str] | None = None) -> int:
