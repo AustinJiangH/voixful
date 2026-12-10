@@ -28,6 +28,18 @@ final class WhisperTests: XCTestCase {
         XCTAssertEqual(ModelBackend.classify(fns), .whisper)
     }
 
+    /// v3 assets (`whisper_encode_kv` + `whisper_decode_loop`, the in-graph while
+    /// loop) classify as Whisper and take the loop path; v2 (K-step) and 0.x
+    /// assets do not.
+    func testDecodeLoopAssetDetection() {
+        let v3: Set<String> = ["whisper_encode_kv", "whisper_decode_loop"]
+        XCTAssertEqual(ModelBackend.classify(.init(names: v3, encodeHasStates: false)), .whisper)
+        XCTAssertTrue(WhisperEngine.hasDecodeLoop(v3))
+        XCTAssertFalse(WhisperEngine.hasDecodeLoop(["whisper_encode_kv", "whisper_decode_k8", "whisper_prefill_p4k8"]))
+        XCTAssertFalse(WhisperEngine.hasDecodeLoop(["whisper_encode", "whisper_decode"]))
+        XCTAssertNil(WhisperEngine.pickUnroll(v3))
+    }
+
     /// Whisper advertises the fixed 30 s single-pass window.
     func testSinglePassWindow() {
         XCTAssertEqual(ModelBackend.whisper.singlePassWindowSeconds, 30)

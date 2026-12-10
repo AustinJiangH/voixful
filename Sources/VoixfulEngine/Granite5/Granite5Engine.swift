@@ -37,6 +37,8 @@ public actor Granite5Engine {
         let prefillBucket: Int
         var encodeName: String { "encode_\(frames)" }
         var prefillName: String { "prefill_g5_\(prefillBucket)" }
+        /// v2 assets: prefill + the whole greedy decode as one in-graph loop.
+        var decodeLoopName: String { "decode_g5_\(frames)" }
     }
 
     private let windows: [Window]   // ascending
@@ -50,6 +52,11 @@ public actor Granite5Engine {
     private let headDim: Int
 
     static let stepName = "step_granite5"
+    /// v2 assets (`granite5.json` "graph": "v2"): `encode_<F>` + `decode_g5_<F>`, no
+    /// step function and no host-side KV caches.
+    private let isV2: Bool
+    /// Function names in the asset (v2: which windows carry their own decode loop).
+    private let available: Set<String>
     /// torch.stft center padding (n_fft/2) — the reflect tail the host writes.
     static let reflectTail = 256
     static let hop = 160
@@ -95,6 +102,8 @@ public actor Granite5Engine {
         else {
             throw ASRError.modelLoadFailed("missing/malformed granite5.json in \(modelURL.path)")
         }
+        self.isV2 = (m["graph"] as? String) == "v2"
+        self.available = (try? ModelBackend.assetFunctions(modelURL: modelURL).names) ?? []
         self.eosId = Int32(eos)
         self.maxSeq = maxSeq
         self.maxDecodeTokens = (m["max_new_tokens"] as? Int) ?? Self.defaultMaxDecodeTokens
@@ -120,7 +129,13 @@ public actor Granite5Engine {
         // placement API). Defaults chosen by measurement — see
         // convert/granite-speech-5/README.md. Coalesces to one instance when both
         // resolve to the same unit.
-        let encKind = Self.encodeComputeKind, decKind = Self.decodeComputeKind
+        // v2 assets are built for the GPU (fp16 int8-b32 graphs, in-graph decode loop):
+        // both functions default to it; the VOIXFUL_COMPUTE[_DECODE] overrides still apply.
+        let env = ProcessInfo.processInfo.environment
+        let encKind = isV2 ? (Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu) : Self.encodeComputeKind
+        let decKind = isV2
+            ? (Self.kind(from: env["VOIXFUL_COMPUTE_DECODE"]) ?? Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu)
+            : Self.decodeComputeKind
         let encModel: AIModel
         let decModel: AIModel
         do {
@@ -140,6 +155,13 @@ public actor Granite5Engine {
         self.decodeModel = decModel
 
         var graphKV: NDArray.ScalarType? = nil
+        if isV2 {
+            // the loop carries its own cache; keep the (unused) arrays minimal
+            self.kvScalarType = .float16
+            self.kCache = NDArray(shape: [1], scalarType: .float16)
+            self.vCache = NDArray(shape: [1], scalarType: .float16)
+            return
+        }
         if let desc = decModel.functionDescriptor(for: Self.stepName),
            case .ndArray(let nd)? = desc.stateDescriptor(of: "k_cache") {
             graphKV = nd.scalarType
@@ -240,10 +262,17 @@ public actor Granite5Engine {
         return f
     }
 
+    /// The window whose `decode_g5_<F>` decodes `window` (itself, or the largest one with a loop).
+    private func decodeWindow(for window: Window) -> Window {
+        available.contains(window.decodeLoopName) ? window
+            : (windows.last(where: { available.contains($0.decodeLoopName) }) ?? window)
+    }
+
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         guard let smallest = windows.first else { return }
-        let names = [smallest.encodeName, smallest.prefillName, Self.stepName, "embed_\(embedN)"]
+        let names = isV2 ? [smallest.encodeName, decodeWindow(for: smallest).decodeLoopName]
+            : [smallest.encodeName, smallest.prefillName, Self.stepName, "embed_\(embedN)"]
         let encModel = self.model, decModel = self.decodeModel
         for name in names where loaded[name] == nil && pending[name] == nil {
             let target = name.hasPrefix("encode_") ? encModel : decModel
@@ -307,12 +336,17 @@ public actor Granite5Engine {
         // decoding and holding the gate in front of the pass that replaced it.
         try Task.checkCancellation()
 
+        let ids: [Int32]
+        if isV2 {
+            ids = try await decodeLoop(window: window, audioEmbeds: audioEmbeds, rows: rows)
+        } else {
         let preE = try await embedIDs(asrPre)
         let postE = try await embedIDs(asrPost)
-        let ids = try await decode(
+        ids = try await decode(
             prefillName: window.prefillName, bucket: window.prefillBucket,
             segments: [.host(preE), .device(audioEmbeds, rows: rows), .host(postE)],
             maxNew: maxDecodeTokens)
+        }
         let tDec = CFAbsoluteTimeGetCurrent()
         let text = detokenizer.decode(ids)
 
@@ -456,6 +490,49 @@ public actor Granite5Engine {
             pos += 1
         }
         return ids
+    }
+
+    /// v2: one dispatch runs the prompt splice, the prefill and the greedy decode
+    /// (`decode_g5_<F>`); seq[:n] are the tokens in order. The host replays the 0.x
+    /// loop's stop rules (EOS, cap, repetition guard) over them — the graph stops at
+    /// the same points, so the replay never runs past the tokens it was given.
+    private func decodeLoop(window: Window, audioEmbeds: NDArray, rows: Int) async throws -> [Int32] {
+        var rowsND = NDArray(shape: [1], scalarType: .int32)
+        rowsND.setInt32(at: 0, to: Int32(rows))
+        // Assets built with one decode loop (the load-safety rule: one while loop per asset)
+        // carry only the largest window's `decode_g5_<F>`: a smaller window's audio rows are
+        // zero-padded to its row count (rows past `rows` are never attended).
+        let target = decodeWindow(for: window)
+        var embeds = audioEmbeds
+        if target.audioRows != window.audioRows {
+            embeds = Self.padRows(audioEmbeds, to: target.audioRows)
+        }
+        let f = try await fn(target.decodeLoopName)
+        let tPre = CFAbsoluteTimeGetCurrent()
+        var out = try await f.run(inputs: ["audio_embeds": embeds, "rows": rowsND],
+                                  states: InferenceFunction.MutableViews())
+        let seq = try LoopDecode.tokens(&out)
+        lastPrefillMs = (CFAbsoluteTimeGetCurrent() - tPre) * 1000
+        return LoopDecode.replayGreedy(seq, eos: [eosId], maxNew: maxDecodeTokens)
+    }
+
+    /// [1, R, d] f16 -> [1, rows, d] f16 (zero rows appended).
+    static func padRows(_ src: NDArray, to rows: Int) -> NDArray {
+        let shape = src.shape
+        var dst = NDArray(shape: [1, rows, shape[2]], scalarType: .float16)
+        let n = shape[1] * shape[2]
+        src.view(as: Float16.self).withUnsafePointer { s, _, strides in
+            var mv = dst.mutableView(as: Float16.self)
+            mv.withUnsafeMutablePointer { d, _, _ in
+                d.update(repeating: 0, count: rows * shape[2])
+                if strides[2] == 1 && strides[1] == shape[2] {
+                    d.update(from: s, count: n)
+                } else {
+                    for r in 0..<shape[1] { for c in 0..<shape[2] { d[r * shape[2] + c] = s[r * strides[1] + c * strides[2]] } }
+                }
+            }
+        }
+        return dst
     }
 
     /// Copy the functional prefill's caches [L, KV, rows, D] into the persistent

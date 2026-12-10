@@ -34,10 +34,10 @@ convert/
 │   └── granite5_convert/     ← convert.py / export.py / models.py / pipeline.py / parity.py / reference.py
 ├── qwen3-asr/                ← Qwen3-ASR 0.6B/1.7B (SALM: audio encoder + Qwen3)
 │   ├── pyproject.toml · README.md
-│   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; enc palette4 + dec palette6)
+│   └── qwen3_asr_convert/    ← convert.py (--model 0.6B|1.7B; shipped: --graph v4, int8)
 ├── cohere-transcribe-2/      ← Cohere Transcribe 2 Nano / 2.0 (AED: FastConformer + GQA decoder)
 │   ├── pyproject.toml · README.md
-│   └── cohere2_convert/      ← convert.py (--model nano|2.0; palette8) / parity.py / codeswitch.py
+│   └── cohere2_convert/      ← convert.py (--model nano|2.0; shipped: int8-b32 fast encoder) / parity.py / codeswitch.py
 └── whisper/                  ← OpenAI Whisper (attention encoder-decoder)
     ├── pyproject.toml · README.md
     └── whisper_convert/      ← convert.py / extract.py / export.py / models.py
@@ -45,6 +45,9 @@ convert/
 
 Each model is self-contained (own `pyproject.toml`, own package, own license note);
 all expose `convert.py --quantize {none,int8,palette4,palette6}` (cohere-transcribe-2 also `palette8`).
+The shipped `<id>-v2.aimodel` assets come from each converter's v2 path (`--graph v2|v3|v4` or
+`convert_v2`) with int8 weights, one scale per 32 input channels (`int8-b32`); each model's README
+has the exact command. Only the gated Cohere Transcribe (03-2026) is still a palette4 build.
 
 ## Adding a new model
 
@@ -54,7 +57,7 @@ Swift side adds a matching `Voixful<Model>` backend conforming to `Transcribing`
 Nothing here is shared across models, so a new model's heavy/odd deps never leak
 into the others.
 
-## Encoder compression — `--quantize`
+## Encoder compression — `--quantize` (how the 0.x assets were built)
 
 `convert.py` can compress the encoder via `coreai_opt`. Requires the `presets`
 API and **`pydantic<2.10`** (the `>=2.0` default pulls a 2.14 alpha that breaks
@@ -79,8 +82,10 @@ coreai_opt's config models).
   just-in-time per layer, so we get **7× less RAM and 1.7× faster**, not just
   smaller disk. This is the lever to use for a memory-constrained deployment.
 
-So for compression, palettization — not linear int8 — is the format that wins at
-runtime, not only on disk.
+That held on the beta toolchain and the 0.x graphs. The v2 graphs instead keep int8
+weights with one scale per 32 input channels (`int8-b32`) and fp16 activations on the
+GPU: they are faster than the palette builds and match upstream far more often (each
+`<id>` entry's `notes` in `Sources/VoixfulEngine/Resources/models.json` has the numbers).
 
 Caveat: this convert pipeline predates the out-of-repo `preprocess_audio` baking,
 so these compressed models run only via the streaming `feed()` path — the batch

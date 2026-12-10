@@ -56,6 +56,8 @@ public actor NemotronStreamingTranscriber: Transcribing {
     /// auto-detects the language; the English asset ignores it.
     private let autoDetect: Bool
     private let chunkSize: ChunkSize
+    /// Batch passes over a v2 asset: nil = the 1120 ms tier with multi-chunk windows.
+    private var batchChunkSize: ChunkSize? = nil
     private let mode: ProcessingMode
     private let debug: Bool
     /// True when the engine was injected pre-loaded (residency). Drives the
@@ -105,7 +107,8 @@ public actor NemotronStreamingTranscriber: Transcribing {
         mode: ProcessingMode = .batch,
         reportingOptions: ReportingOption = [],
         attributeOptions: ResultAttributeOption = [],
-        debug: Bool = false
+        debug: Bool = false,
+        batchChunkSizeMS: Int? = nil
     ) throws {
         let tag = locale.identifier(.bcp47)
         guard let resolved = Language.resolve(bcp47: tag) else {
@@ -121,6 +124,12 @@ public actor NemotronStreamingTranscriber: Transcribing {
         self.language = resolved.language; self.autoDetect = resolved.autoDetect
         self.locale = locale
         self.chunkSize = chunkSize
+        if let ms = batchChunkSizeMS {
+            guard let c = ChunkSize(rawValue: "\(ms)ms") else {
+                throw VoixfulError.engine("unsupported chunk size \(ms) ms (use 80, 160, 320, 560, 1120)")
+            }
+            self.batchChunkSize = c
+        }
         self.mode = mode
         self.debug = debug
         self.engineInjected = false
@@ -219,7 +228,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
             guard reportingOptions.contains(.volatileResults) else { return }
             guard utterance.count - lastVolatileCount >= Self.volatileStrideSamples else { return }
             lastVolatileCount = utterance.count
-            if let transcript = try? await engine.transcribe(audio: utterance) {
+            if let transcript = try? await engine.transcribe(audio: utterance, chunkSize: batchChunkSize) {
                 continuation.yield(makeResult(text: transcript.text, language: transcript.language, isFinal: false))
             }
 
@@ -249,7 +258,7 @@ public actor NemotronStreamingTranscriber: Transcribing {
             let transcript: Transcript
             switch mode {
             case .batch:
-                transcript = try await engine.transcribe(audio: utterance)
+                transcript = try await engine.transcribe(audio: utterance, chunkSize: batchChunkSize)
             case .streaming:
                 // Flush any audio held back below the feed threshold.
                 if !pendingStream.isEmpty {

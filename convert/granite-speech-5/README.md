@@ -78,6 +78,8 @@ export TORCH_EXTENSIONS_DIR=$PWD/.venv/torch_extensions   # private JIT cache (s
 
 ## Run
 
+> This section is the original (0.x) palette build. The shipped asset is `granite-speech-5.0-2b-v2.aimodel`; see [v2 graph](#v2-graph-the-whole-pass-in-two-dispatches---graph-v2).
+
 ```sh
 python -m granite5_convert.reference --wav ../../fixtures/sample.wav       # HF ground truth
 python -m granite5_convert.parity --wav ../../fixtures/sample.wav          # wrappers vs HF
@@ -90,7 +92,7 @@ python -m granite5_convert.convert --output granite-speech-5.0-2b-palette4.aimod
 once, runs a pure-torch self-check on `--check-wav`, then exports. It refuses to
 overwrite an existing output path.
 
-## Compression & compute placement (measured, M5 Pro)
+## Compression & compute placement of the 0.x palette build (measured, M5 Pro)
 
 **Compression.** Encoder+projector palette4; LLM chosen by accuracy (pure-torch
 self-check of the palettized weights vs the fp32 HF reference):
@@ -98,9 +100,9 @@ self-check of the palettized weights vs the fp32 HF reference):
 | LLM | `fixtures/sample.wav` | `multilingual_sample.wav` (en+fr, 25 s) |
 |---|---|---|
 | palette4 | token-exact | same words; punctuation drift (2 extra commas, dropped quotes) |
-| **palette6** (shipped) | token-exact | same words + quotes; 1 extra comma ("Dinarzade, la nuit suivante,") |
+| **palette6** (0.x asset) | token-exact | same words + quotes; 1 extra comma ("Dinarzade, la nuit suivante,") |
 
-On-device (shipped asset) vs the fp32 HF reference: en fixture and a German
+On-device (0.x asset) vs the fp32 HF reference: en fixture and a German
 clip are exact; the en+fr sample has the one extra comma above; a Spanish clip
 reads "vamos a probar" where HF says "vamos a aprobar" (the audio says
 "probar"); a Japanese clip drops the final "。". CPU and ANE encoders give the
@@ -110,8 +112,8 @@ same output, so these come from palettization, not fp16 placement.
 group size), ~400 MB of the asset. Asset: **2093 MB** (`du -sm`).
 
 **Placement.** The engine specializes the asset per placement kind
-(`VOIXFUL_COMPUTE` encoder, `VOIXFUL_COMPUTE_DECODE` LLM); defaults are **ANE for
-both**, which coalesces to a single specialization:
+(`VOIXFUL_COMPUTE` encoder, `VOIXFUL_COMPUTE_DECODE` LLM); the 0.x defaults were **ANE for
+both** (the v2 asset runs on the GPU), which coalesces to a single specialization:
 
 | | encode 5.5 s | encode 25 s | transcripts |
 |---|---|---|---|
@@ -127,6 +129,67 @@ not finish within several minutes on a contended machine — not measured.
 Next speed levers (not done): an unrolled `step_granite5_x4` (Cohere's
 `decode_x4` pattern) to amortize per-dispatch cost, and padding the vocab so
 `lm_head` palettizes.
+
+## v2 graph: the whole pass in two dispatches (`--graph v2`)
+
+```sh
+python -m granite5_convert.convert --graph v2 \
+    --output ~/repos/voixful-models/2026-12/granite-speech-5.0-2b-v2.aimodel
+```
+
+`granite5_convert/fast.py`. Two functions per window (F = 400 / 1000 / 1800 encoder frames):
+
+- `encode_<F>(audio [1, F*320] f32, length [1] i32) -> audio_embeds [1, R, 2048] f16` — same
+  contract and padding masks as v1, rebuilt with the encoder recipe (fp16, q/kv fused, block
+  attention as one SDPA with the Shaw term + key padding mask as the additive mask, 1x1 convs as
+  Linears, BatchNorm folded, 0.5 FFN factor folded, Q-Former with SDPA; mel front-end and the
+  mid-layer CTC softmax in fp32).
+- `decode_g5_<F>(audio_embeds [1, R, 2048] f16, rows [1] i32) -> seq [360] i32, n [1] i32` — the
+  prompt `[pre ids ; audio[:rows] ; post ids]` is spliced in-graph (an index gather, the token
+  table inside the graph), prefilled in one causal pass, and decoded greedily by a torch
+  `while_loop` (-> `coreai.while_`, run on the GPU) until `<|end_of_text|>`, 360 tokens or the
+  engine's repetition guard (a period 1-3 cycle over the last 32 tokens). RoPE (YaRN, with the
+  attention scaling) is computed in-graph from the position; the four query heads of a KV group
+  attend as four query rows, so a step is a plain SDPA against the [L, 4, M, 128] f16 cache the
+  loop carries (M = prompt + 360). RMSNorm accumulates in fp32. `Granite5Engine` replays the 0.x
+  loop's stop rules over `seq[:n]` (`LoopDecode.replayGreedy`).
+
+Weights: int8 with one scale per 32 input channels on every Linear (coreai-opt cannot trace
+`while_loop`, so the LLM Linears are quantized on a loop-free one-step probe that shares them);
+the token table, depthwise convs and norms stay fp16. The coreai-torch 0.4.4 loop-body fixes
+are copied from convert/whisper (`_patch_branch_conversion`). Converting takes ~100 s.
+
+Measured (M5 Pro, GPU, warm median of 10 after 2; FLEURS en_us rows 110 / 300 = 10.0 / 25.7 s;
+mlx-audio 0.6.10 bf16 with `punctuate=True` — the same instruction — in the same session; the
+GPU showed a ~14 % background load from another app's UI during both batches):
+
+| asset | 10.0 s | 25.7 s | parity | size | peak footprint | cold load |
+|---|---|---|---|---|---|---|
+| palette4 (0.x, GPU) | 1787 ms | 3565 ms | 21/33 | 2079 MB | 2.1 GB | 180-250 s, ~58 GB peak RSS |
+| **v2** | **310.3** | **612.3** | **30/33** | 2707 MB | 1.1 GB | 10 s |
+| MLX bf16 | 594.3 | 1139.2 | | | | |
+
+Split (25.7 s): encode 79 ms, prefill + 50 decode steps 533 ms in one dispatch (~9.5 ms per
+step, process CPU ~40 ms per pass). Parity = text-identical to the upstream fp32 `generate`
+(`reference.transcribe`) on 23 English FLEURS clips (incl. the two timing clips and
+`fixtures/sample.wav`) + 10 fr/de/es/pt/ja clips; the published palette4 asset was run with its
+default (ANE) placement. v2 misses: one comma ("countries and traffic"), one comma
+("húmedas exprímalos"), 行為 -> 好意 (the palette4 asset has the same 好意). Eager fp16 with
+fp16 weights matched the reference on the three clips checked (inferred: the misses come from int8 weights).
+
+### One decode loop per asset (`--decode-windows largest`, the default since 2026-12-09)
+
+The first v2 asset carried one `decode_g5_<F>` loop per window (three `while` loops). It crashed
+MPSGraph (`GPU::WhileOpHandler` null dereference while initializing the loop ops) on 2 of ~110
+stress loads — the first load after a fresh specialization and one load during a parity run, both
+while several functions compiled at once — and a 3-loop Whisper asset crashed on every load in one
+build of our tools and on none in another (COREAI-SPEED-PLAYBOOK.md, fourth pass). The asset now
+carries `encode_400/1000/1800` and only `decode_g5_1800`; `Granite5Engine` zero-pads a smaller
+window's audio rows to 360 (rows past `rows` are never attended). Parity 31/33 vs upstream fp32
+on this pass's clip set (misses: one comma in es, 行為 -> 好意 in ja; the 3-loop asset: 30/33 on the
+previous pass's clips — its run on this set crashed at load, see above). Warm pass 333-350 / 633-646 ms (10.0 / 25.7 s) vs 316-329 /
+636-642 for the 3-loop asset in the same batch (the 10 s clip now prefills the 36 s prompt
+bucket); peak footprint 0.82 GB (1.12). Load stress: see the playbook.
 
 ## License
 

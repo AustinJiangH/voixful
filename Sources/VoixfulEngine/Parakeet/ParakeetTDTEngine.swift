@@ -286,6 +286,7 @@ public actor ParakeetTDTEngine {
     private func tdtDecodeCPU(
         cpu: CPUTransducerDecoder, encOut: NDArray, realFrames: Int
     ) async throws -> [Int32] {
+        let tStart = CFAbsoluteTimeGetCurrent()
         let tOut = encOut.shape[1]
         let frames = min(tOut, (realFrames + 7) / 8 + 1)
 
@@ -303,6 +304,14 @@ public actor ParakeetTDTEngine {
         )
         guard let encProj = projOutputs.remove("enc_proj")?.ndArray else {
             throw ASRError.missingOutput("enc_proj")
+        }
+        let tProj = CFAbsoluteTimeGetCurrent()
+        defer {
+            if Self.traceDecode {
+                let line = String(format: "[parakeet/cpu-decode] project_enc=%.1fms loop=%.1fms\n",
+                                  (tProj - tStart) * 1000, (CFAbsoluteTimeGetCurrent() - tProj) * 1000)
+                FileHandle.standardError.write(Data(line.utf8))
+            }
         }
 
         cpu.reset()

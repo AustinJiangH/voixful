@@ -19,6 +19,13 @@
 //
 // AR decode pays the ~4.5 ms/dispatch floor; transcription is short
 // (~1 token/word) and the format pass is bounded by the bullet list length.
+//
+// v2 assets (`"graph": "v2"` in canary.json; convert/canary-qwen convert_v2):
+// `encode_<W>` + `prefill_cq_<W>` per window, `prefill_cqfmt_<B>` per
+// formatting bucket and ONE loop function `decode_cq` (the MPSGraph
+// WhileOpHandler load-crash rule) that runs the whole greedy decode for both
+// passes: `mode` 1 = ASR (LoRA-merged q/v), 0 = formatting (pristine q/v).
+// The engine only splices nothing: prompts are assembled in-graph.
 
 import CoreAI
 import Foundation
@@ -36,6 +43,8 @@ public actor CanaryQwenEngine {
         let asrBucket: Int
         var encodeName: String { "encode_\(melFrames)" }
         var prefillName: String { "prefill_asr_\(asrBucket)" }
+        /// v2 assets: the right-sized ASR prompt prefill for this window.
+        var v2PrefillName: String { "prefill_cq_\(melFrames)" }
     }
 
     private let windows: [Window]
@@ -68,6 +77,9 @@ public actor CanaryQwenEngine {
     /// (legacy assets). Detected once at load; drives cache allocation and the
     /// prefill-cache copy so old fp32 assets keep working unchanged.
     private let kvScalarType: NDArray.ScalarType
+    /// v2 asset: in-graph prompt splice + one decode loop (see the header).
+    private let isV2: Bool
+    private static let v2LoopName = "decode_cq"
 
     private static let nMels = 128
     private static let hidden = 2048
@@ -95,6 +107,8 @@ public actor CanaryQwenEngine {
             throw ASRError.modelLoadFailed("missing/malformed canary.json in \(modelURL.path)")
         }
         self.eosId = Int32(eos)
+        let isV2 = (m["graph"] as? String) == "v2"
+        self.isV2 = isV2
         self.maxSeq = maxSeq
         self.embedN = embedN
         self.asrPre = asrPre.map(Int32.init)
@@ -112,12 +126,16 @@ public actor CanaryQwenEngine {
             tokensURL: modelURL.appendingPathComponent("tokens.json"))
         self.melExtractor = MelExtractor(frameStartOffset: (512 - 400) / 2)
 
+        // v2 assets default to the GPU (the loop graph is built for it);
+        // VOIXFUL_COMPUTE still overrides.
+        let opts = isV2 && ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"] == nil
+            ? SpecializationOptions(preferredComputeUnitKind: .gpu) : specializationOptions()
         do {
-            if let cached = try AIModelCache.default.model(for: modelURL, options: specializationOptions()) {
+            if let cached = try AIModelCache.default.model(for: modelURL, options: opts) {
                 self.model = cached
             } else {
                 self.model = try await AIModel.specialize(
-                    contentsOf: modelURL, options: specializationOptions(),
+                    contentsOf: modelURL, options: opts,
                     cache: AIModelCache.default, cachePolicy: .persistent
                 )
             }
@@ -142,8 +160,9 @@ public actor CanaryQwenEngine {
         }
         self.kvScalarType = Self.kvScalarType(
             graphDtype: graphKV, manifestKVDtype: m["kv_dtype"] as? String)
-        self.kCache = NDArray(shape: [28, 1, 8, maxSeq, 128], scalarType: self.kvScalarType)
-        self.vCache = NDArray(shape: [28, 1, 8, maxSeq, 128], scalarType: self.kvScalarType)
+        let cacheRows = isV2 ? 1 : maxSeq   // v2: the K/V never leave the device graphs
+        self.kCache = NDArray(shape: [28, 1, 8, cacheRows, 128], scalarType: self.kvScalarType)
+        self.vCache = NDArray(shape: [28, 1, 8, cacheRows, 128], scalarType: self.kvScalarType)
         if self.kvScalarType == .float16 {
             self.kCache.zeroFloat16()
             self.vCache.zeroFloat16()
@@ -185,9 +204,10 @@ public actor CanaryQwenEngine {
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         guard let smallest = windows.first else { return }
-        var names = [smallest.encodeName, smallest.prefillName, "step_asr", "embed_\(embedN)"]
+        var names = isV2 ? [smallest.encodeName, smallest.v2PrefillName, Self.v2LoopName]
+            : [smallest.encodeName, smallest.prefillName, "step_asr", "embed_\(embedN)"]
         if Self.formatMode, let fb = fmtBuckets.first {
-            names += ["prefill_llm_\(fb)", "step_llm"]
+            names += isV2 ? ["prefill_cqfmt_\(fb)"] : ["prefill_llm_\(fb)", "step_llm"]
         }
         let model = self.model
         for name in names where loaded[name] == nil && pending[name] == nil {
@@ -243,6 +263,11 @@ public actor CanaryQwenEngine {
         // A superseded pass (cancelled while encoding) stops here instead of
         // decoding and holding the gate in front of the pass that replaced it.
         try Task.checkCancellation()
+        if isV2 {
+            return try await finishV2(window: window, audioEmbeds: audioEmbeds, rows: aReal,
+                                      audioSeconds: Double(audio.count) / 16_000, realT: realT,
+                                      t0: t0, tMel: tMel, tEnc: tEnc)
+        }
 
         // ASR pass.
         let preE = try await embedIDs(asrPre)
@@ -290,6 +315,69 @@ public actor CanaryQwenEngine {
         }
         return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines),
                           segments: [], language: nil)
+    }
+
+    // MARK: - v2 (in-graph prompt splice, one decode loop)
+
+    private static func scalar(_ v: Int32) -> NDArray {
+        var a = NDArray(shape: [1], scalarType: .int32)
+        a.setInt32(at: 0, to: v)
+        return a
+    }
+
+    /// Run the one loop function from a prefill's (first, plen, kv).
+    private func runLoop(_ p: inout InferenceFunction.Outputs, mode: Int32, maxNew: Int) async throws -> [Int32] {
+        guard let first = p.remove("first")?.ndArray, let plen = p.remove("plen")?.ndArray,
+              let kv = p.remove("kv")?.ndArray else { throw ASRError.missingOutput("first/plen/kv") }
+        try Task.checkCancellation()
+        let loop = try await fn(Self.v2LoopName)
+        var out = try await loop.run(
+            inputs: ["first": first, "plen": plen, "kv": kv, "mode": Self.scalar(mode),
+                     "maxn": Self.scalar(Int32(maxNew))],
+            states: InferenceFunction.MutableViews())
+        return LoopDecode.replayGreedy(try LoopDecode.tokens(&out), eos: [eosId], maxNew: maxNew)
+    }
+
+    private func finishV2(window: Window, audioEmbeds: NDArray, rows: Int, audioSeconds: Double, realT: Int,
+                          t0: Double, tMel: Double, tEnc: Double) async throws -> Transcript {
+        let prefill = try await fn(window.v2PrefillName)
+        var p = try await prefill.run(inputs: ["audio_embeds": audioEmbeds, "rows": Self.scalar(Int32(rows))],
+                                      states: InferenceFunction.MutableViews())
+        let tPre = CFAbsoluteTimeGetCurrent()
+        let transcriptIds = try await runLoop(&p, mode: 1, maxNew: Self.maxDecodeTokens)
+        let tASR = CFAbsoluteTimeGetCurrent()
+        var text = detokenizer.decode(transcriptIds)
+        var tFmt = tASR
+        if Self.formatMode, !transcriptIds.isEmpty {
+            // Same prompt as the v1 path: the transcript ids spliced into the
+            // formatting prompt, then a pre-closed empty think block.
+            let noThink: [Int32] = [151667, 271, 151668, 271]
+            let ids = fmtPre + transcriptIds + fmtPost + noThink
+            if let bucket = fmtBuckets.first(where: { $0 >= ids.count }) {
+                var idsND = NDArray(shape: [bucket], scalarType: .int32)
+                var mv = idsND.mutableView(as: Int32.self)
+                mv.withUnsafeMutablePointer { ptr, _, _ in
+                    ptr.update(repeating: 0, count: bucket)
+                    for (i, t) in ids.enumerated() { ptr[i] = t }
+                }
+                let fp = try await fn("prefill_cqfmt_\(bucket)")
+                var po = try await fp.run(inputs: ["ids": idsND, "n": Self.scalar(Int32(ids.count))],
+                                          states: InferenceFunction.MutableViews())
+                let fmtIds = try await runLoop(&po, mode: 0, maxNew: 384)
+                let formatted = Self.stripThink(detokenizer.decode(fmtIds))
+                if !formatted.isEmpty { text = formatted }
+            }
+            tFmt = CFAbsoluteTimeGetCurrent()
+        }
+        if Self.trace {
+            let line = String(
+                format: "[canary/timing] v2 audio=%.1fs melT=%d (window=%d) rows=%d | mel=%.0fms "
+                    + "encode=%.1fms prefill=%.1fms loop=%.1fms (%d tok) fmt=%.0fms\n",
+                audioSeconds, realT, window.melFrames, rows, (tMel - t0) * 1000, (tEnc - tMel) * 1000,
+                (tPre - tEnc) * 1000, (tASR - tPre) * 1000, transcriptIds.count, (tFmt - tASR) * 1000)
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+        return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines), segments: [], language: nil)
     }
 
     // MARK: - Decode plumbing

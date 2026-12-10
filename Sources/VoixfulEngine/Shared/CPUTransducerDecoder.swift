@@ -7,8 +7,9 @@
 // CPU replaces every dispatch with microsecond-scale sgemv calls — the same
 // architecture FluidAudio credits for its Parakeet decode speed.
 //
-// Weights come from the fp32 sidecar `<asset>.transducer.json/.bin` written
-// by `parakeet_convert/dump_transducer.py`. The encoder projection
+// Weights come from the fp32 sidecar written by
+// `parakeet_convert/dump_transducer.py`: `transducer.json/.bin` inside the
+// asset directory (v2 assets), or the older sibling `<asset>.transducer.json/.bin`. The encoder projection
 // (`project_enc`) stays in-graph — one big ANE-friendly matmul per clip; this
 // class consumes its output.
 
@@ -47,8 +48,13 @@ final class CPUTransducerDecoder {
     private var logits: [Float]
 
     init?(sidecarFor modelURL: URL) {
-        let jsonURL = URL(fileURLWithPath: modelURL.path + ".transducer.json")
-        let binURL = URL(fileURLWithPath: modelURL.path + ".transducer.bin")
+        // Inside the asset (`transducer.json/.bin`, the v2 Parakeet assets —
+        // downloads carry it) wins; else the older sibling sidecar.
+        let inside = modelURL.appendingPathComponent("transducer.json")
+        let (jsonURL, binURL) = FileManager.default.fileExists(atPath: inside.path)
+            ? (inside, modelURL.appendingPathComponent("transducer.bin"))
+            : (URL(fileURLWithPath: modelURL.path + ".transducer.json"),
+               URL(fileURLWithPath: modelURL.path + ".transducer.bin"))
         guard let manifestData = try? Data(contentsOf: jsonURL),
               let manifest = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
               (manifest["format"] as? Int) == 1,
@@ -201,4 +207,93 @@ final class CPUTransducerDecoder {
                     1, encW, Int32(encIn), encRaw, 1, 1, &eProj, 1)
         return eProj.withUnsafeBufferPointer { join(encProjT: $0.baseAddress!) }
     }
+
+    /// L[b, :] += Z[b, :] @ outW^T for `rows` rows. A large vocab (Nemotron 3.5:
+    /// 13k x 640 fp32 = 33 MB) is split across threads by output rows: one
+    /// sgemm streams the matrix at ~40 GB/s, several in parallel go faster.
+    private func blockJoint(rows: Int, z: [Float], into L: inout [Float]) {
+        let H = predHidden
+        let parts = outDim >= 4096 ? 4 : 1
+        let per = (outDim + parts - 1) / parts
+        L.withUnsafeMutableBufferPointer { lp in
+            let lbase = lp.baseAddress!
+            z.withUnsafeBufferPointer { zp in
+                outW.withUnsafeBufferPointer { wp in
+                    let zb = zp.baseAddress!, wb = wp.baseAddress!
+                    let ld = Int32(outDim)
+                    DispatchQueue.concurrentPerform(iterations: parts) { p in
+                        let r0 = p * per
+                        let n = min(per, outDim - r0)
+                        guard n > 0 else { return }
+                        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, Int32(rows), Int32(n), Int32(H),
+                                    1, zb, Int32(H), wb + r0 * H, Int32(H), 1, lbase + r0, ld)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Plain RNN-T greedy decode (Nemotron) over `frames` RAW encoder frames
+    /// (row stride `frameStride` floats), up to `maxSymbols` per frame — the
+    /// same result as `join(encRaw:)` + `step(token:)` frame by frame, but the
+    /// joint is evaluated for blocks of frames at once while nothing is emitted
+    /// (`predG` is constant across a blank run): one sgemm streams the
+    /// [vocab x hidden] output matrix once per block instead of once per frame.
+    /// With Nemotron 3.5's 13k vocab that matrix is 33 MB, so per-frame sgemv
+    /// was memory-bound (~0.3 ms per frame).
+    func greedyDecode(encRaw: UnsafePointer<Float>, frameStride: Int, frames: Int,
+                      maxSymbols: Int) -> [Int32] {
+        precondition(durations.isEmpty, "greedyDecode is for plain RNN-T")
+        guard frames > 0 else { return [] }
+        let H = predHidden
+        // Project all frames: E[f, :] = encW @ raw[f] + encB.
+        var E = [Float](repeating: 0, count: frames * H)
+        if let encW, let encB {
+            for f in 0..<frames { E.replaceSubrange((f * H)..<((f + 1) * H), with: encB) }
+            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, Int32(frames), Int32(H), Int32(encIn),
+                        1, encRaw, Int32(frameStride), encW, Int32(encIn), 1, &E, Int32(H))
+        } else {
+            for f in 0..<frames {
+                E.withUnsafeMutableBufferPointer { $0.baseAddress!.advanced(by: f * H)
+                    .update(from: encRaw + f * frameStride, count: H) }
+            }
+        }
+        let block = 16
+        var Z = [Float](repeating: 0, count: block * H)
+        var L = [Float](repeating: 0, count: block * outDim)
+        var out: [Int32] = []
+        var t = 0
+        var symbolsAtT = 0
+        var zero: Float = 0
+        var inf = Float.greatestFiniteMagnitude
+        while t < frames {
+            let B = min(block, frames - t)
+            E.withUnsafeBufferPointer { e in
+                for b in 0..<B {
+                    vDSP_vadd(e.baseAddress! + (t + b) * H, 1, predG, 1, &Z[b * H], 1, vDSP_Length(H))
+                }
+            }
+            vDSP_vclip(Z, 1, &zero, &inf, &Z, 1, vDSP_Length(B * H))
+            for b in 0..<B { L.replaceSubrange((b * outDim)..<((b + 1) * outDim), with: outB) }
+            blockJoint(rows: B, z: Z, into: &L)
+            var hit = -1
+            var tok: Int32 = 0
+            for b in 0..<B {
+                var mv: Float = 0
+                var mi: vDSP_Length = 0
+                L.withUnsafeBufferPointer { vDSP_maxvi($0.baseAddress! + b * outDim, 1, &mv, &mi, vDSP_Length(tokenLogits)) }
+                if Int32(mi) != blankId { hit = b; tok = Int32(mi); break }
+            }
+            if hit < 0 { t += B; symbolsAtT = 0; continue }
+            if hit > 0 { t += hit; symbolsAtT = 0 }
+            // Emit at frame t; the next block starts at the same frame t with the
+            // new predG (its first row is the next single-frame join).
+            out.append(tok)
+            step(token: tok)
+            symbolsAtT += 1
+            if symbolsAtT >= maxSymbols { t += 1; symbolsAtT = 0 }
+        }
+        return out
+    }
 }
+

@@ -8,8 +8,8 @@ dependencies = [
     # Whisper is a first-class HF transformers model (no trust_remote_code, not
     # gated). Pinned <5 for parity with the sibling convert dirs.
     "transformers>=4.46,<5",
-    "coreai-torch",
-    "torch>=2.5,<3.0",
+    "coreai-torch>=0.4.1",      # v2 assets: coreai-torch 0.4.4 / coreai-core 1.0.0 / coreai-opt 0.5.0
+    "torch>=2.9.1,<2.14",       # coreai-torch 0.4.x is validated up to torch 2.13
     "numpy",
     "huggingface-hub",
     "pydantic>=2.6,<2.10",      # required for the coreai_opt --quantize path

@@ -20,6 +20,19 @@ final class BackendClassifyTests: XCTestCase {
             .qwen3)
     }
 
+    func testLoopDecodeV2Assets() {
+        // v2 assets have no step function: `decode_g5_<F>` / `decode_q3_<W>` (prefill +
+        // in-graph decode loop) next to stateless `encode_<...>`. They must not fall
+        // through to Parakeet or be claimed by Cohere's generic decode names.
+        XCTAssertEqual(ModelBackend.classify(fns(["encode_400", "encode_1800", "decode_g5_400", "decode_g5_1800"])),
+                       .granite5)
+        XCTAssertEqual(ModelBackend.classify(fns(["encode_1200", "encode_3000", "decode_q3_1200", "decode_q3_3000"])),
+                       .qwen3)
+        // v3: per-window encode_<W> + prefill_q3_<W>, one shared `decode_q3` loop
+        XCTAssertEqual(ModelBackend.classify(fns(["encode_1200", "encode_3000", "prefill_q3_1200",
+                                                  "prefill_q3_3000", "decode_q3"])), .qwen3)
+    }
+
     func testGranite5ByStepEntrypoint() {
         // Granite Speech 5 ships a distinct `step_granite5` AR entrypoint; its
         // stateless encode_<F>/embed/prefill_g5 functions must not fall through
@@ -49,6 +62,14 @@ final class BackendClassifyTests: XCTestCase {
         XCTAssertEqual(
             ModelBackend.classify(fns(
                 ["encode_1000", "embed_256", "prefill_asr_160", "step_asr", "prefill_llm_256", "step_llm"])),
+            .canary)
+    }
+
+    func testCanaryV2ByLoopEntrypoint() {
+        XCTAssertEqual(
+            ModelBackend.classify(fns(
+                ["encode_1000", "encode_4000", "prefill_cq_1000", "prefill_cq_4000", "prefill_cqfmt_160",
+                 "prefill_cqfmt_320", "decode_cq"])),
             .canary)
     }
 

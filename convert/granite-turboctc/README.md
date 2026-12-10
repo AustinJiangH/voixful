@@ -36,6 +36,8 @@ uv pip install --python .venv/bin/python --pre -e . coreai-opt
 
 ## Convert
 
+> This section is the original (0.x) palette build. The shipped asset is `granite-speech-5.0-470m-turboctc-v2.aimodel`; see [v2 graph](#v2-graph---graph-v2-turboctc_convertfastpy).
+
 ```sh
 # coreai-opt JIT-compiles its k-means kernel with ninja: keep the venv on PATH
 PATH=$PWD/.venv/bin:$PATH python -m turboctc_convert.convert \
@@ -45,6 +47,40 @@ PATH=$PWD/.venv/bin:$PATH python -m turboctc_convert.convert \
 
 `--check-wav` runs the palettized torch pipeline and prints it next to the
 fp32 upstream reference before the (slower) export.
+
+## v2 graph (`--graph v2`, `turboctc_convert/fast.py`)
+
+```sh
+python -m turboctc_convert.convert --graph v2 --quantize int8-b32 --windows 256,512,1024,1536 \
+    --output ~/repos/voixful-models/2026-12/granite-speech-5.0-470m-turboctc-v2.aimodel
+```
+
+Same `ctc_<F>` contract and fp32 in-graph front-end; the conformer is rebuilt for the GPU:
+fp16 activations (the mid-layer CTC softmax in fp32), q/k/v fused, block attention as ONE
+composite SDPA over `[blocks, H, 128, D]` with Shaw's relative-position term (q . rel) plus
+the key padding mask as the additive mask, padding masks computed once per rate,
+BatchNorm folded into the depthwise conv, the 0.5 FFN factor folded into `linear2`, int8
+weights with one scale per 32 input channels on every Linear (shared by all windows).
+
+The upstream checkpoint was re-released on 2026-10-21 (after the palette4 asset): it now
+emits cased, punctuated text and ships a SentencePiece (byte-fallback) vocabulary.
+`_dump_token_table` flattens either vocabulary to the raw-byte `tokens.json` the Swift side
+reads (`▁` -> space, `<0xHH>` -> one byte, added special tokens -> empty).
+
+Measured (M5 Pro, GPU idle, warm median of 10 after 2, FLEURS en_us rows 110 / 300 = 10.0 /
+25.7 s; mlx-audio 0.6.10 bf16 in the same session):
+
+| asset | 10.0 s | 25.7 s | parity (23 clips) | size | peak footprint | cold load |
+|---|---|---|---|---|---|---|
+| palette4 (0.x, old checkpoint) | 33.4 ms | 78.2 ms | 0/23 (other revision) | 272 MB | 1.02 GB | 4.3 s |
+| v2 int8-b32 | **10.1 ms** | **21.5 ms** | 21/23 | 566 MB | 0.35 GB | 6.3 s |
+| MLX bf16 | 14.0 ms | 23.7 ms | | | | |
+
+Parity is text-identical to the upstream fp32 `generate` on unpadded audio. The two
+misses: `M--16` -> `M--1teen`, `Reentry` -> `Re-entry`. With six windows (5.12 s steps)
+the speed is the same (10.2 / 21.3 ms) but the cold load is 10.8 s, so the asset keeps the
+four windows. CPU time per pass is 8–11 ms: at this size the pass is close to CPU-encode
+bound (~1,700 ops per window).
 
 ## License
 

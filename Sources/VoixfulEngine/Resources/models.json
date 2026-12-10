@@ -72,7 +72,7 @@
         "en"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 329,
+      "convertedSizeMB": 858,
       "singlePassWindowSeconds": null,
       "accuracy": 7,
       "speed": 10,
@@ -80,11 +80,12 @@
       "wer": 5.73,
       "license": "LicenseRef-NVIDIA-Open-Model-License",
       "excludeFromDownloads": false,
+      "notes": "v2 asset (convert/nemotron-streaming convert_v2): NeMo's cache-aware chunk contract (9-frame pre-encode cache, first chunk without it), fp16 encoder graph with int8-b32 feed-forward/conv weights and fp16 attention weights, NeMo log-mel and CPU RNN-T sidecars inside. The palette4 asset dropped whole phrases on real speech (FLEURS 23 clips: 349/572 word errors vs 62 now, mlx-audio 62, upstream NeMo fp32 62). Warm batch pass on GPU ~47 / 69 ms (10.0 / 25.7 s); live chunks 7-12 ms. Rebuild with convert/nemotron-streaming.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b",
         "revision": "main",
-        "assetName": "nemotron-speech-streaming-en-0.6b-palette4.aimodel"
+        "assetName": "nemotron-speech-streaming-en-0.6b-v2.aimodel"
       },
       "isDefaultDownload": true
     },
@@ -126,7 +127,7 @@
         "et"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 1113,
+      "convertedSizeMB": 975,
       "singlePassWindowSeconds": null,
       "accuracy": 3,
       "speed": 10,
@@ -134,12 +135,12 @@
       "wer": null,
       "license": "LicenseRef-OpenMDW-1.1",
       "excludeFromDownloads": false,
-      "notes": "Not on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3); upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), worse on English than nemotron-speech-streaming-en-0.6b, so use it for non-English. languages = the 32 transcription-ready + broad-coverage locales (8 adaptation-ready omitted). Asset is palette4 on the conformer feed-forward Linears only (--palette-scope ff): whole-encoder palette4 breaks non-English output. Published on Hugging Face with its optional transducer sidecars; rebuild with convert/nemotron-streaming.",
+      "notes": "Not on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3); upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), worse on English than nemotron-speech-streaming-en-0.6b, so use it for non-English. languages = the 32 transcription-ready + broad-coverage locales (8 adaptation-ready omitted). v2 asset (convert/nemotron-streaming convert_v2): NeMo's cache-aware chunk contract, fp16 encoder graph with int8-b32 feed-forward/conv weights and fp16 attention weights, NeMo log-mel and CPU RNN-T sidecars inside (FLEURS 23 English clips: 80/572 word errors vs 133 for the palette asset, mlx-audio 81, upstream NeMo fp32 80). Warm batch pass on GPU ~92 / 132 ms (10.0 / 25.7 s). Rebuild with convert/nemotron-streaming.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b",
         "revision": "main",
-        "assetName": "nemotron-3.5-asr-streaming-0.6b-palette4.aimodel"
+        "assetName": "nemotron-3.5-asr-streaming-0.6b-v2.aimodel"
       }
     },
     {
@@ -153,7 +154,7 @@
         "en"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 333,
+      "convertedSizeMB": 786,
       "singlePassWindowSeconds": 30,
       "accuracy": 8,
       "speed": 9,
@@ -165,8 +166,9 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-parakeet-tdt-0.6b-v2",
         "revision": "main",
-        "assetName": "parakeet-tdt-0.6b-v2-palette4.aimodel"
-      }
+        "assetName": "parakeet-tdt-0.6b-v2-v2.aimodel"
+      },
+      "notes": "v2 asset (convert/parakeet-tdt --fast-graph --quantize int8-b32 --dtype float16 + transducer sidecar inside): fp16 encoder with int8 weights (one scale per 32 input channels), composite SDPA with the relative-position term as the mask, CPU (Accelerate) TDT decode. Warm pass on GPU, M5 Pro: 33 ms for a 10 s clip, 52 ms for 25.7 s (parakeet-mlx 0.8.0 bf16 on the same machine: 85 / 156 ms). Text-identical to NeMo fp32 greedy on 21/23 English clips (0.x palette4: 9/23). convertedSizeMB is measured (du -sm)."
     },
     {
       "id": "parakeet-tdt-0.6b-v3",
@@ -203,7 +205,7 @@
         "mt"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 368,
+      "convertedSizeMB": 845,
       "singlePassWindowSeconds": 30,
       "accuracy": 7,
       "speed": 9,
@@ -215,8 +217,9 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-parakeet-tdt-0.6b-v3",
         "revision": "main",
-        "assetName": "parakeet-tdt-0.6b-v3-palette4.aimodel"
-      }
+        "assetName": "parakeet-tdt-0.6b-v3-v2.aimodel"
+      },
+      "notes": "v2 asset (convert/parakeet-tdt --fast-graph --quantize int8-b32 --dtype float16 + transducer sidecar inside): fp16 encoder with int8 weights (one scale per 32 input channels), composite SDPA with the relative-position term as the mask, CPU (Accelerate) TDT decode. Warm pass on GPU, M5 Pro: 40 ms for a 10 s clip, 67 ms for 25.7 s (parakeet-mlx 0.8.0 bf16: 90 / 169 ms). Text-identical to NeMo fp32 greedy on 32/39 clips in 9 languages (0.x palette4: 11/39). convertedSizeMB is measured (du -sm)."
     },
     {
       "id": "granite-speech-4.1-2b-nar",
@@ -233,7 +236,7 @@
         "pt"
       ],
       "params": "2.2B",
-      "convertedSizeMB": 1113,
+      "convertedSizeMB": 2888,
       "singlePassWindowSeconds": 32,
       "accuracy": 9,
       "speed": 7,
@@ -245,7 +248,8 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-granite-speech-4.1-2b-nar",
         "revision": "main",
-        "assetName": "granite-speech-4.1-2b-nar-palette4.aimodel"
+        "assetName": "granite-speech-4.1-2b-nar-v2.aimodel",
+        "notes": "v2 asset (convert/granite-speech --graph v2 --quantize int8-b32): fp16 activations and int8 weights (one scale per 32 input channels) in both functions. Encoder: fused projections, block attention as one composite SDPA with Shaw's relative-position term as the mask, 1x1 convs as Linears, BatchNorm folded. Editor: composite rms_norm and grouped-query SDPA, fused q/k/v and gate/up, residual multiplier folded, precomputed RoPE. Eight windows (4 s steps) with text buckets 64 / 128 / max per window. Warm pass on GPU, M5 Pro: 69 ms for a 10 s clip, 133 ms for 25.7 s (mlx-audio 0.6.10: bf16 72 / 151 ms, 5-bit 71 / 150 ms; palette4 asset 359 / 634 ms). Peak footprint 2.6 GB (palette4 8.8 GB). Text-identical to the upstream fp32 transcribe on 26/31 clips in en/de/fr/es/pt (palette4: 8/31). convertedSizeMB is measured (du -sm)."
       }
     },
     {
@@ -259,11 +263,11 @@
         "en"
       ],
       "params": "0.47B",
-      "convertedSizeMB": 260,
+      "convertedSizeMB": 566,
       "singlePassWindowSeconds": 30,
       "accuracy": 9,
       "speed": 9,
-      "shortDescription": "Near-best accuracy at Parakeet size; lowercase, no punctuation.",
+      "shortDescription": "Near-best accuracy at Parakeet size; cased and punctuated (~10–20 ms passes).",
       "wer": 5.0,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
@@ -271,7 +275,8 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-granite-speech-5.0-470m-turboctc",
         "revision": "main",
-        "assetName": "granite-speech-5.0-470m-turboctc-palette4.aimodel"
+        "assetName": "granite-speech-5.0-470m-turboctc-v2.aimodel",
+        "notes": "v2 asset (convert/granite-turboctc --graph v2 --quantize int8-b32), built from the current upstream checkpoint (re-released 2026-10-21: cased, punctuated output with a SentencePiece vocabulary; the palette4 asset predates it and is lowercase without punctuation): fp16 conformer with int8 weights (one scale per 32 input channels), fused q/k/v and block attention as one composite SDPA with Shaw's relative-position term as the mask, BatchNorm folded, fp32 front-end in-graph. Warm pass on GPU, M5 Pro: 10 ms for a 10 s clip, 21 ms for 25.7 s (mlx-audio 0.6.10 bf16: 14 / 24 ms). Text-identical to the upstream fp32 pipeline on 21/23 English clips (palette4: 0/23 against the current checkpoint). convertedSizeMB is measured (du -sm)."
       }
     },
     {
@@ -325,20 +330,20 @@
         "en"
       ],
       "params": "2.5B",
-      "convertedSizeMB": 3679,
+      "convertedSizeMB": 3329,
       "singlePassWindowSeconds": 36,
       "accuracy": 8,
-      "speed": 2,
-      "shortDescription": "Best punctuation + casing. Prefer for files over live dictation.",
+      "speed": 5,
+      "shortDescription": "Best punctuation + casing; optional markdown-bullets pass.",
       "wer": 5.06,
       "license": "CC-BY-4.0",
       "excludeFromDownloads": false,
-      "notes": "convertedSizeMB measured from the decoder-split palette4 variant (canary-qwen-2.5b-palette4-d.aimodel) — the only palette4 asset present on disk.",
+      "notes": "v2 asset (convert/canary-qwen convert_v2 --windows 1040,1600,2080,2640,3200,4000): FastConformer encoder in fp16 with int8 weights (one scale per 32 input channels), a right-sized ASR prompt prefill per window, and the whole greedy decode as ONE in-graph loop function (two nested loops, custom Metal GQA attention, int8 Qwen3-1.7B) shared by the transcription pass and the --bullets formatting pass (a per-layer torch.cond picks the LoRA-merged or pristine q/k/v). Text-identical to upstream NeMo SALM.generate (fp32, CPU) on 22/23 English clips (published palette4 asset: 1/23). Warm pass on GPU, M5 Pro, other apps holding the GPU at 90-98 %: 297-302 ms for a 10 s clip, 481-516 ms for 25.7 s (published palette4: 3565-3670 / 6356-6365 ms); speed 5 is from the 25.7 s pass (on the 0.5 s bucket edge). No MLX port exists. Peak footprint 2.4 GB (palette4: 9-10 GB); cold load 1.6 s cached / 34 s fresh (palette4: 17 / 88 s). convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-canary-qwen-2.5b",
         "revision": "main",
-        "assetName": "canary-qwen-2.5b-palette4.aimodel"
+        "assetName": "canary-qwen-2.5b-v2.aimodel"
       }
     },
     {
@@ -450,20 +455,20 @@
         "su"
       ],
       "params": "74M",
-      "convertedSizeMB": 212,
+      "convertedSizeMB": 147,
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
-      "speed": 7,
-      "shortDescription": "Smallest practical Whisper; fastest decode (~0.25s), modest English WER. Multilingual (99 langs).",
+      "speed": 9,
+      "shortDescription": "Smallest practical Whisper; fastest decode (~0.04 s per 25 s pass), modest English WER. Multilingual (99 langs).",
       "wer": 12.8,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v3 --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels). Warm pass on GPU, M5 Pro: 25 ms for a 10 s clip, 39 ms for 25.7 s (mlx-whisper 0.4.3, whisper-base-mlx-4bit, no timestamps: 31 / 46 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 43/49 clips in 14 languages (0.x palette4: 14/49). English path verified end-to-end; `languages` reflects Whisper's multilingual capability. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-base",
         "revision": "main",
-        "assetName": "whisper-base-palette4.aimodel"
+        "assetName": "whisper-base-v2.aimodel"
       }
     },
     {
@@ -477,20 +482,20 @@
         "en"
       ],
       "params": "74M",
-      "convertedSizeMB": 212,
+      "convertedSizeMB": 147,
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
-      "speed": 7,
-      "shortDescription": "English-only Whisper base — same tiny footprint and fast decode (~0.13s), better English WER than multilingual base.",
+      "speed": 9,
+      "shortDescription": "English-only Whisper base — same tiny footprint and fast decode (~0.04 s per 25 s pass), better English WER than multilingual base.",
       "wer": 10.33,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "English-only (`.en`) checkpoint: the decoder is primed with [<|startoftranscript|>, <|notimestamps|>] (no language, no task token) per the checkpoint's forced_decoder_ids — the multilingual [sot, <|en|>, <|transcribe|>, notimestamps] prompt is off-distribution here. Published (palette4) to Hugging Face. wer is the Open ASR Leaderboard 8-dataset English composite average for openai/whisper-base.en.",
+      "notes": "v2 asset (convert/whisper --graph v3 --dec-quantize int8-b32): fp16 encoder that also computes the decoder's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels). Warm pass on GPU, M5 Pro: 27 ms for a 10 s clip, 43 ms for 25.7 s (mlx-whisper 0.4.3, whisper-base.en-mlx-4bit, no timestamps: 28 / 47 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 19/23 English clips (0.x palette4: 11/23). English-only (`.en`) checkpoint: the decoder is primed with [<|startoftranscript|>, <|notimestamps|>] (no language, no task token) per the checkpoint's forced_decoder_ids. wer is the Open ASR Leaderboard 8-dataset English composite average for openai/whisper-base.en. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-base.en",
         "revision": "main",
-        "assetName": "whisper-base.en-palette4.aimodel"
+        "assetName": "whisper-base.en-v2.aimodel"
       }
     },
     {
@@ -602,20 +607,20 @@
         "su"
       ],
       "params": "244M",
-      "convertedSizeMB": 634,
+      "convertedSizeMB": 414,
       "singlePassWindowSeconds": 30,
       "accuracy": 4,
-      "speed": 5,
+      "speed": 9,
       "shortDescription": "Balanced Whisper; better accuracy than base, still reasonably fast (~0.55s). Multilingual.",
       "wer": 9.8,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v4 --attn metal --xattn split --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels), the step's self-attention as one custom Metal kernel per layer that reads the valid cache rows in place, and cross-attention as two custom Metal kernels per layer (8 key chunks per head, then a combine). Warm pass on GPU, M5 Pro: 59 ms for a 10 s clip, 91 ms for 25.7 s (mlx-whisper 0.4.3, whisper-small-mlx-4bit, no timestamps, greedy: 71 / 103 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 44/49 clips in 14 languages (0.x palette4: 24/49). Peak footprint 0.49 GB. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-small",
         "revision": "main",
-        "assetName": "whisper-small-palette4.aimodel"
+        "assetName": "whisper-small-v2.aimodel"
       }
     },
     {
@@ -727,20 +732,20 @@
         "su"
       ],
       "params": "809M",
-      "convertedSizeMB": 970,
+      "convertedSizeMB": 1530,
       "singlePassWindowSeconds": 30,
       "accuracy": 5,
-      "speed": 5,
-      "shortDescription": "Large-v3 encoder + 4-layer decoder (128-mel); best Whisper accuracy/speed tradeoff (~0.9s).",
+      "speed": 7,
+      "shortDescription": "Large-v3 encoder + 4-layer decoder (128-mel); best Whisper accuracy/speed tradeoff (~0.16 s per 25 s pass).",
       "wer": 7.83,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v2 --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once, int8 decoder running 8 greedy steps per dispatch, forced prompt prefilled in one parallel pass. Warm pass on GPU, M5 Pro: 125 ms for a 10 s clip, 156 ms for 25.7 s (mlx-whisper 0.4.3, whisper-large-v3-turbo-q4, no timestamps: 155 / 177 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 47/49 clips in 14 languages (0.x palette4: 21/49). English path verified end-to-end; `languages` reflects Whisper's multilingual capability. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-large-v3-turbo",
         "revision": "main",
-        "assetName": "whisper-large-v3-turbo-palette4.aimodel"
+        "assetName": "whisper-large-v3-turbo-v2.aimodel"
       }
     },
     {
@@ -852,20 +857,20 @@
         "su"
       ],
       "params": "769M",
-      "convertedSizeMB": 1897,
+      "convertedSizeMB": 1198,
       "singlePassWindowSeconds": 30,
       "accuracy": 4,
-      "speed": 5,
+      "speed": 7,
       "shortDescription": "High-capacity Whisper; deep 24-layer decoder is slower (~1.5s). Multilingual.",
       "wer": 8.6,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v4 --attn metal --xattn split --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels), the step's self-attention as one custom Metal kernel per layer that reads the valid cache rows in place, and cross-attention as two custom Metal kernels per layer (8 key chunks per head, then a combine). Warm pass on GPU, M5 Pro: 142 ms for a 10 s clip, 232 ms for 25.7 s (mlx-whisper 0.4.3, whisper-medium-mlx-4bit, no timestamps, greedy: 170 / 257 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 49/49 clips in 14 languages (0.x palette4: 27/49). Peak footprint 0.88 GB. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-medium",
         "revision": "main",
-        "assetName": "whisper-medium-palette4.aimodel"
+        "assetName": "whisper-medium-v2.aimodel"
       }
     },
     {
@@ -977,20 +982,20 @@
         "su"
       ],
       "params": "1.55B",
-      "convertedSizeMB": 3773,
+      "convertedSizeMB": 2357,
       "singlePassWindowSeconds": 30,
       "accuracy": 5,
-      "speed": 3,
+      "speed": 7,
       "shortDescription": "Flagship Whisper (128-mel, 32-layer decoder); most robust, slowest (~2.5s). Strong multilingual.",
       "wer": 7.44,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v4 --attn metal --xattn split --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels), the step's self-attention as one custom Metal kernel per layer that reads the valid cache rows in place, and cross-attention as two custom Metal kernels per layer (8 key chunks per head, then a combine). Warm pass on GPU, M5 Pro: 259 ms for a 10 s clip, 410 ms for 25.7 s (mlx-whisper 0.4.3, whisper-large-v3-mlx-4bit, no timestamps, greedy: 303 / 427 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 47/49 clips in 14 languages (0.x palette4: 31/49). Peak footprint 1.42 GB. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-large-v3",
         "revision": "main",
-        "assetName": "whisper-large-v3-palette4.aimodel"
+        "assetName": "whisper-large-v3-v2.aimodel"
       }
     },
     {
@@ -1021,20 +1026,20 @@
         "hi"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 533,
+      "convertedSizeMB": 981,
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
-      "speed": 3,
+      "speed": 7,
       "shortDescription": "Smallest Qwen3-ASR; best accuracy/efficiency of the family, multilingual.",
       "wer": null,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "Converted via convert/qwen3-asr and validated on-device on M5 Pro (palette4 audio encoder + palette6 decoder — 4-bit collapses the decoder; the exporter self-check and the Swift runtime both reproduce the reference transcript exactly). convertedSizeMB is measured (du -sm of the 2026-12 reconvert). speed 3 is measured: warm pass ~1.6 s on the 5.5 s clip (encode 0.36 s CPU + prefill 0.09 s + ~49 ms/token ANE decode) — just over the ≤1.5 s bucket, so 3, not the earlier provisional 5. Published on Hugging Face. wer is null because the 0.6B variant is not yet on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3) like nemotron-3.5. Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
+      "notes": "v2 asset (convert/qwen3-asr --graph v4 --windows 1200,1600,2000,2400,2700,3000 --llm-block 64 --loop-opts fattn --head2 256, int8 weights): exact fp16 audio encoder; per window (12/16/20/24/27/30 s) an encode and a right-sized prompt prefill, then the whole greedy decode as ONE in-graph loop function shared by all windows (an outer loop over 16-step blocks whose inner loop carries a 16-row K/V block; one custom Metal attention kernel per layer that also applies the q/k RMSNorm and RoPE and reads the prompt, generated and block rows in place). Decoder Linears int8 with one scale per 64 input channels; the lm_head argmax is exact but reads the int8 head as two int4 nibble halves: the high half plus a per-row bound picks 256 candidates whose exact int8 logits come from the tied int8 embedding rows, and the low half is read only when the bound cannot certify the winner. Text-identical to upstream Qwen3ASRModel.transcribe (fp32, CPU) on 42/49 clips (23 English + 26 in 13 languages; previous v3 int8 asset 42/49; mlx-audio 0.6.10 4/6/8-bit 10/23/25). Warm pass on GPU, M5 Pro, other apps holding the GPU at 80-98 %: 120.7-128.1 ms for a 10 s clip, 232.7-243.3 ms for 25.7 s (same minutes, mlx-community/Qwen3-ASR-0.6B 4-bit 126.7-136.0 / 221.9-237.2, 6-bit 134.1-144.8 / 245.0-262.6, 8-bit 159.2-173.8 / 273.9-292.5); speed 7 is from the 25.7 s pass. Peak footprint 2.1 GB (six windows; the three-window v3 asset 1.35 GB), cold load + first pass 0.65 s cached / 6.9 s fresh. convertedSizeMB is measured (du -sm). wer is null because the 0.6B variant is not yet on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-qwen3-asr-0.6b",
         "revision": "main",
-        "assetName": "qwen3-asr-0.6b-palette4.aimodel"
+        "assetName": "qwen3-asr-0.6b-v2.aimodel"
       }
     },
     {
@@ -1065,20 +1070,20 @@
         "hi"
       ],
       "params": "1.7B",
-      "convertedSizeMB": 1404,
+      "convertedSizeMB": 2438,
       "singlePassWindowSeconds": 30,
       "accuracy": 7,
-      "speed": 3,
+      "speed": 7,
       "shortDescription": "Multilingual SALM (52 languages); competitive with top commercial APIs.",
       "wer": 5.76,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "Converted via convert/qwen3-asr (--model Qwen/Qwen3-ASR-1.7B) and validated on-device on M5 Pro: palette4 audio encoder + palette6 decoder (the 1.7B decoder collapses at 4-bit too, same as the 0.6B); transcribes the fixture exactly. convertedSizeMB is measured (du -sm of the local qwen3-asr-1.7b-palette4.aimodel). speed 3 is measured: warm pass ~2.3–2.5 s on the 5.5 s clip (encode 0.42 s CPU + prefill 0.21 s + ~75 ms/token ANE decode) → the ≤3.0 s bucket. wer 5.76 is the reported Open ASR Leaderboard multilingual average (accuracy 7 is derived from it). Published on Hugging Face. Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
+      "notes": "v2 asset (convert/qwen3-asr --graph v4 --windows 1200,1600,2000,2400,2700,3000 --loop-opts fattn --head2 256, int8 weights): exact fp16 audio encoder; per window an encode and a right-sized prompt prefill, then the whole greedy decode as ONE in-graph loop function shared by all windows (two nested loops, one custom Metal attention kernel per layer with the q/k RMSNorm and RoPE inside). All Linears int8 with one scale per 32 input channels; the lm_head argmax is exact but reads the int8 head as two int4 nibble halves, the low half only when a per-row bound cannot certify the winner among 256 exact candidates. Text-identical to upstream Qwen3ASRModel.transcribe (fp32, CPU) on 45/49 clips (23 English + 26 in 13 languages; previous v3 int8 asset 44/49; mlx-audio 0.6.10 4/6/8-bit 18/33/33). Warm pass on GPU, M5 Pro, other apps holding the GPU at 95-98 %: 280.0-284.4 ms for a 10 s clip, 497.2-497.7 ms for 25.7 s (same minutes, mlx-community/Qwen3-ASR-1.7B 4-bit 217.0-226.7 / 392.6-408.6, 6-bit 273.4-284.4 / 489.2-521.3, 8-bit 316.5-332.5 / 565.3-585.6); MLX 4-bit stays faster because the decode is weight-bandwidth bound (int8 ~1.7 GB per token vs ~0.97 GB). speed 7 is from the 25.7 s pass. Peak footprint 2.2 GB, cold load + first pass 1.0 s cached / 8.0 s fresh. convertedSizeMB is measured (du -sm). wer 5.76 is the reported Open ASR Leaderboard multilingual average (accuracy 7 is derived from it). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-qwen3-asr-1.7b",
         "revision": "main",
-        "assetName": "qwen3-asr-1.7b-palette4.aimodel"
+        "assetName": "qwen3-asr-1.7b-v2.aimodel"
       }
     },
     {
@@ -1097,7 +1102,7 @@
         "ja"
       ],
       "params": "2B",
-      "convertedSizeMB": 2093,
+      "convertedSizeMB": 2707,
       "singlePassWindowSeconds": 36,
       "accuracy": 8,
       "speed": 5,
@@ -1105,12 +1110,12 @@
       "wer": 5.06,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "Converted and validated on-device locally (convert/granite-speech-5: palette4 encoder + palette6 LLM; lm_head stays fp16 because 100353 rows don't fit the palette group size). Published on Hugging Face. speed 5 is from the measured warm pass on M5 Pro for the 5.5 s fixture: encode 0.12 s + prefill 0.14 s + 19 AR steps x 63 ms = ~1.47 s (ANE for both encoder and LLM); longer transcripts scale with token count. wer 5.06 is the Open ASR Leaderboard mean reported on the model card (Oct 2026).",
+      "notes": "v2 asset (convert/granite-speech-5 --graph v2): fp16 activations and int8 weights (one scale per 32 input channels) everywhere. Encoder: fused projections, block attention as one SDPA with Shaw's relative-position term and the padding mask as the mask, 1x1 convs as Linears, BatchNorm folded, mel in-graph. LLM: one dispatch per pass (decode_g5_1800, the asset's only loop function: one while loop per asset avoids an MPSGraph load crash; smaller windows' audio rows are zero-padded to it) splices the prompt, prefills it and runs the whole greedy decode as an in-graph while loop (RoPE computed in-graph, KV cache carried by the loop). Warm pass on GPU, M5 Pro: 333 ms for a 10 s clip, 633 ms for 25.7 s (mlx-audio 0.6.10 bf16 with the same punctuated prompt: 594 / 1139 ms; palette4 asset: 1787 / 3565 ms); speed 5 is from the 25.7 s pass. Peak footprint 0.82 GB, cold load ~10 s (palette4: 2.1 GB footprint, 180-250 s and ~58 GB peak RSS while specializing). Text-identical to the upstream fp32 transcribe on 30/33 clips (23 English + 10 fr/de/es/pt/ja; palette4: 21/33). convertedSizeMB is measured (du -sm). wer 5.06 is the Open ASR Leaderboard mean reported on the model card (Oct 2026).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-granite-speech-5.0-2b",
         "revision": "main",
-        "assetName": "granite-speech-5.0-2b-palette4.aimodel"
+        "assetName": "granite-speech-5.0-2b-v2.aimodel"
       }
     },
     {

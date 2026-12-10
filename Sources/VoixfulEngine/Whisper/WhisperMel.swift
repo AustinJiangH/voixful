@@ -96,49 +96,64 @@ struct WhisperMel {
             padded[pad + chunkSamples - 1 + k] = audio[chunkSamples - 1 - k]  // right
         }
 
-        // 3. Framed windowed matrix F [nFFT × melFrames]: column t = padded frame
+        // Frames whose window lies wholly in the zero padding have exactly zero
+        // power (mel 0, then the same clamp/log as every other zero frame), so the
+        // DFT and mel projection only run over the `active` leading frames — a
+        // 10 s clip pays for ~1/3 of the window. Output is identical.
+        let active = min(melFrames, (copy + pad + hop - 1) / hop + 1)
+
+        // 3. Framed windowed matrix F [nFFT × active]: column t = padded frame
         //    starting at t·hop, times the Hann window. (magnitudes = stft[:, :-1],
         //    so we emit exactly `melFrames` frames.)
-        var framed = [Float](repeating: 0, count: nFFT * melFrames)
+        var framed = [Float](repeating: 0, count: nFFT * active)
         padded.withUnsafeBufferPointer { p in
             hann.withUnsafeBufferPointer { hw in
-                for t in 0..<melFrames {
+                for t in 0..<active {
                     let base = t * hop
                     for n in 0..<nFFT {
-                        framed[n * melFrames + t] = p[base + n] * hw[n]
+                        framed[n * active + t] = p[base + n] * hw[n]
                     }
                 }
             }
         }
 
-        // 4. DFT via matmul: Re/Im = basis[nBins×nFFT] · F[nFFT×melFrames].
-        var re = [Float](repeating: 0, count: nBins * melFrames)
-        var im = [Float](repeating: 0, count: nBins * melFrames)
+        // 4. DFT via matmul: Re/Im = basis[nBins×nFFT] · F[nFFT×active].
+        var re = [Float](repeating: 0, count: nBins * active)
+        var im = [Float](repeating: 0, count: nBins * active)
         cosBasis.withUnsafeBufferPointer { cb in
             framed.withUnsafeBufferPointer { f in
                 vDSP_mmul(cb.baseAddress!, 1, f.baseAddress!, 1, &re, 1,
-                          vDSP_Length(nBins), vDSP_Length(melFrames), vDSP_Length(nFFT))
+                          vDSP_Length(nBins), vDSP_Length(active), vDSP_Length(nFFT))
             }
         }
         sinBasis.withUnsafeBufferPointer { sb in
             framed.withUnsafeBufferPointer { f in
                 vDSP_mmul(sb.baseAddress!, 1, f.baseAddress!, 1, &im, 1,
-                          vDSP_Length(nBins), vDSP_Length(melFrames), vDSP_Length(nFFT))
+                          vDSP_Length(nBins), vDSP_Length(active), vDSP_Length(nFFT))
             }
         }
 
         // 5. Power spectrum |X|² = Re² + Im².
-        var power = [Float](repeating: 0, count: nBins * melFrames)
+        var power = [Float](repeating: 0, count: nBins * active)
         vDSP_vsq(re, 1, &re, 1, vDSP_Length(re.count))
         vDSP_vsq(im, 1, &im, 1, vDSP_Length(im.count))
         vDSP_vadd(re, 1, im, 1, &power, 1, vDSP_Length(power.count))
 
-        // 6. Mel projection: mel[nMels×melFrames] = melFB[nMels×nBins] · power.
-        var mel = [Float](repeating: 0, count: nMels * melFrames)
+        // 6. Mel projection: melActive[nMels×active] = melFB[nMels×nBins] · power,
+        //    placed into the zero-initialised mel[nMels×melFrames].
+        var melActive = [Float](repeating: 0, count: nMels * active)
         melFB.withUnsafeBufferPointer { fb in
             power.withUnsafeBufferPointer { ps in
-                vDSP_mmul(fb.baseAddress!, 1, ps.baseAddress!, 1, &mel, 1,
-                          vDSP_Length(nMels), vDSP_Length(melFrames), vDSP_Length(nBins))
+                vDSP_mmul(fb.baseAddress!, 1, ps.baseAddress!, 1, &melActive, 1,
+                          vDSP_Length(nMels), vDSP_Length(active), vDSP_Length(nBins))
+            }
+        }
+        var mel = [Float](repeating: 0, count: nMels * melFrames)
+        melActive.withUnsafeBufferPointer { src in
+            mel.withUnsafeMutableBufferPointer { dst in
+                for m in 0..<nMels {
+                    (dst.baseAddress! + m * melFrames).update(from: src.baseAddress! + m * active, count: active)
+                }
             }
         }
 

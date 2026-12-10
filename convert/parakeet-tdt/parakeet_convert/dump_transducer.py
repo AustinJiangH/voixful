@@ -6,13 +6,16 @@ tiny dispatches per 5.5 s clip. The weights are ~8 M params, so the Swift
 runtime can run predict/join on CPU (Accelerate) in microseconds per step;
 this tool extracts them.
 
-Writes, SIBLING to the asset (never inside it — the specialize cache keys on
-the asset dir contents): `<asset>.transducer.json` (manifest) and
-`<asset>.transducer.bin` (raw little-endian float32, concatenated in
-manifest order).
+Writes `<asset>.transducer.json` (manifest) and `<asset>.transducer.bin` (raw
+little-endian float32, concatenated in manifest order) SIBLING to the asset,
+or with `--inside` as `transducer.json` / `transducer.bin` INSIDE it — the v2
+assets do this so a download (repo root = asset dir) carries the sidecar and
+the CPU decode path is used out of the box. Only write inside a NEW asset
+directory before its first load: the specialize cache keys on the directory's
+contents.
 
 Usage:
-  python -m parakeet_convert.dump_transducer --asset /path/to/model.aimodel
+  python -m parakeet_convert.dump_transducer --asset /path/to/model.aimodel [--inside]
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="parakeet-dump-transducer")
     parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
     parser.add_argument("--asset", required=True, help="Path to the .aimodel this sidecar accompanies")
+    parser.add_argument("--inside", action="store_true",
+                        help="write transducer.json/.bin inside the asset dir (v2 assets)")
     args = parser.parse_args(argv)
 
     import nemo.collections.asr as nemo_asr
@@ -54,8 +59,11 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     asset = Path(args.asset)
-    bin_path = asset.with_name(asset.name + ".transducer.bin")
-    json_path = asset.with_name(asset.name + ".transducer.json")
+    if args.inside:
+        bin_path, json_path = asset / "transducer.bin", asset / "transducer.json"
+    else:
+        bin_path = asset.with_name(asset.name + ".transducer.bin")
+        json_path = asset.with_name(asset.name + ".transducer.json")
 
     manifest: dict = {
         "format": 1,

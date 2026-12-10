@@ -13,7 +13,8 @@
 //     ships no `edit_`/`ctc_`/`decode_` functions, so no other rule claims it.
 //   - Qwen3-ASR (SALM): has a `step_qwen3` function (autoregressive Qwen3 decode,
 //     Alibaba/Qwen). Distinct entrypoint name keeps it apart from Canary's `step_asr`.
-//   - Canary-Qwen (SALM): has a `step_asr` function (autoregressive Qwen3 decode).
+//   - Canary-Qwen (SALM): has a `step_asr` function (autoregressive Qwen3 decode),
+//     or, v2 assets, the `decode_cq` loop function.
 //   - Granite (NAR): has `edit_<A>_<U>` single-pass LLM edit functions.
 //   - Granite TurboCTC: has `ctc_<F>` functions (encoder + CTC head + argmax in
 //     one graph; no decoder at all).
@@ -78,7 +79,7 @@ extension ModelBackend {
     /// summary (metadata only — no specialization).
     public struct AssetFunctions: Sendable {
         public let names: Set<String>
-        /// Whether `encode` carries cache states (streaming, cache-aware).
+        /// Whether `encode` / an `encode_<W>` carries cache states (streaming, cache-aware).
         public let encodeHasStates: Bool
     }
 
@@ -88,9 +89,11 @@ extension ModelBackend {
             throw ASRError.modelLoadFailed("no asset summary for \(modelURL.path)")
         }
         let names = Set(summary.functions.map { $0.name })
-        let encodeHasStates = summary.functions
-            .first(where: { $0.name == "encode" })
-            .map { !$0.states.isEmpty } ?? false
+        // `encode` (legacy) or any `encode_<W>` (v2 Nemotron assets have no plain
+        // `encode`) carrying states = the cache-aware streaming encoder.
+        let encodeHasStates = summary.functions.contains {
+            ($0.name == "encode" || $0.name.hasPrefix("encode_")) && !$0.states.isEmpty
+        }
         return AssetFunctions(names: names, encodeHasStates: encodeHasStates)
     }
 
@@ -110,19 +113,21 @@ extension ModelBackend {
         // on a name no other backend uses; its other functions (encode_<F>,
         // embed_<N>, prefill_g5_<L>) carry no `edit_`/`ctc_`/`decode_` prefix and
         // are stateless, so it must be claimed before the Parakeet fallback.
-        if fns.names.contains("step_granite5") {
+        // v2 assets replace the step with `decode_g5_<F>` (prefill + in-graph loop).
+        if fns.names.contains("step_granite5") || fns.names.contains(where: { $0.hasPrefix("decode_g5_") }) {
             return .granite5
         }
         // Qwen3-ASR SALM (Alibaba/Qwen): AR Qwen3 step function. Distinct
         // entrypoint (`step_qwen3`) so it isn't confused with Canary's `step_asr`;
         // like Canary its encode_<T> functions are stateless (would else fall
         // through to Parakeet), so it's checked up here before the fallbacks.
-        if fns.names.contains("step_qwen3") {
+        if fns.names.contains("step_qwen3") || fns.names.contains(where: { $0.hasPrefix("decode_q3") }) {
             return .qwen3
         }
         // Canary-Qwen SALM: AR Qwen3 step functions. Checked first — its
-        // encode_<T> functions are stateless like Parakeet's.
-        if fns.names.contains("step_asr") {
+        // encode_<T> functions are stateless like Parakeet's. v2 assets replace
+        // the steps with one loop function, `decode_cq`.
+        if fns.names.contains("step_asr") || fns.names.contains("decode_cq") {
             return .canary
         }
         // Granite NAR: single-pass LLM edit entrypoints (edit_<A>_<U>).
@@ -136,7 +141,8 @@ extension ModelBackend {
         }
         // Whisper AED: distinctively-named decode entrypoint. Checked BEFORE
         // Cohere so the generic `decode_*` rule below can't shadow it.
-        if fns.names.contains("whisper_decode") {
+        // v2 assets name it `whisper_decode_k<K>` (K steps per dispatch).
+        if fns.names.contains(where: { $0.hasPrefix("whisper_decode") }) {
             return .whisper
         }
         if !fns.names.isDisjoint(with: ["decode_x4", "decode_step_fused", "decode_step_cached", "decode_step"]) {

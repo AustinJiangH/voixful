@@ -59,8 +59,12 @@ struct Transcribe: AsyncParsableCommand {
             + "cohere2 does not support falls back to auto. Other backends ignore it."))
     var language: String = "en-US"
 
-    @Option(help: "Nemotron streaming chunk size in ms (80, 160, 320, 560, 1120).")
-    var chunk: Int = 320
+    @Option(help: ArgumentHelp(
+        "Nemotron chunk size in ms (80, 160, 320, 560, 1120).",
+        discussion: "v2 assets: the streaming tier the file is transcribed with; default = the most "
+            + "accurate 1120 ms tier in large multi-chunk windows. Tiers the checkpoint was not trained "
+            + "for round up (English: 320 -> 560)."))
+    var chunk: Int?
 
     @Option(help: "Output format: text, json, srt or vtt (srt/vtt imply --timestamps).")
     var format: String = "text"
@@ -93,8 +97,8 @@ struct Transcribe: AsyncParsableCommand {
             transcriber = try BackendRegistry.entry(for: resolved).makeBatch(
                 BatchContext(
                     modelURL: modelURL, piecesURL: piecesURL(modelURL), locale: locale,
-                    fns: fns, chunkSizeMS: chunk, bullets: bullets,
-                    wordTimestamps: wantsTimestamps))
+                    fns: fns, chunkSizeMS: chunk ?? 320, bullets: bullets,
+                    wordTimestamps: wantsTimestamps, explicitChunkSizeMS: chunk))
         } catch {
             throw ValidationError("could not create \(resolved.rawValue) transcriber: \(error)")
         }
