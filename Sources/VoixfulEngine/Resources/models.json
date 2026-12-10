@@ -72,7 +72,7 @@
         "en"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 329,
+      "convertedSizeMB": 858,
       "singlePassWindowSeconds": null,
       "accuracy": 7,
       "speed": 10,
@@ -80,11 +80,12 @@
       "wer": 5.73,
       "license": "LicenseRef-NVIDIA-Open-Model-License",
       "excludeFromDownloads": false,
+      "notes": "v2 asset (convert/nemotron-streaming convert_v2): NeMo's cache-aware chunk contract (9-frame pre-encode cache, first chunk without it), fp16 encoder graph with int8-b32 feed-forward/conv weights and fp16 attention weights, NeMo log-mel and CPU RNN-T sidecars inside. The palette4 asset dropped whole phrases on real speech (FLEURS 23 clips: 349/572 word errors vs 62 now, mlx-audio 62, upstream NeMo fp32 62). Warm batch pass on GPU ~47 / 69 ms (10.0 / 25.7 s); live chunks 7-12 ms. Rebuild with convert/nemotron-streaming.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b",
         "revision": "main",
-        "assetName": "nemotron-speech-streaming-en-0.6b-palette4.aimodel"
+        "assetName": "nemotron-speech-streaming-en-0.6b-v2.aimodel"
       },
       "isDefaultDownload": true
     },
@@ -126,7 +127,7 @@
         "et"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 1113,
+      "convertedSizeMB": 975,
       "singlePassWindowSeconds": null,
       "accuracy": 3,
       "speed": 10,
@@ -134,12 +135,12 @@
       "wer": null,
       "license": "LicenseRef-OpenMDW-1.1",
       "excludeFromDownloads": false,
-      "notes": "Not on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3); upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), worse on English than nemotron-speech-streaming-en-0.6b, so use it for non-English. languages = the 32 transcription-ready + broad-coverage locales (8 adaptation-ready omitted). Asset is palette4 on the conformer feed-forward Linears only (--palette-scope ff): whole-encoder palette4 breaks non-English output. Published on Hugging Face with its optional transducer sidecars; rebuild with convert/nemotron-streaming.",
+      "notes": "Not on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3); upstream reports FLEURS en-US WER 7.91 (1.12 s chunks), worse on English than nemotron-speech-streaming-en-0.6b, so use it for non-English. languages = the 32 transcription-ready + broad-coverage locales (8 adaptation-ready omitted). v2 asset (convert/nemotron-streaming convert_v2): NeMo's cache-aware chunk contract, fp16 encoder graph with int8-b32 feed-forward/conv weights and fp16 attention weights, NeMo log-mel and CPU RNN-T sidecars inside (FLEURS 23 English clips: 80/572 word errors vs 133 for the palette asset, mlx-audio 81, upstream NeMo fp32 80). Warm batch pass on GPU ~92 / 132 ms (10.0 / 25.7 s). Rebuild with convert/nemotron-streaming.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-nemotron-3.5-asr-streaming-0.6b",
         "revision": "main",
-        "assetName": "nemotron-3.5-asr-streaming-0.6b-palette4.aimodel"
+        "assetName": "nemotron-3.5-asr-streaming-0.6b-v2.aimodel"
       }
     },
     {

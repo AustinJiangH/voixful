@@ -11,6 +11,7 @@
 # asset is missing is SKIPPED (not failed), so a partial model set still passes:
 #   nemotron-speech-streaming-en-0.6b-palette4.aimodel
 #   nemotron-3.5-asr-streaming-0.6b-palette4.aimodel   (multilingual; en-US + auto)
+#   nemotron-speech-streaming-en-0.6b-v2.aimodel / nemotron-3.5-asr-streaming-0.6b-v2.aimodel
 #   parakeet-tdt-0.6b-v3-palette4.aimodel / parakeet-tdt-0.6b-v2-v2.aimodel / parakeet-tdt-0.6b-v3-v2.aimodel
 #   cohere-transcribe-03-2026-palette4.aimodel
 #   granite-speech-4.1-2b-nar-palette4.aimodel / granite-speech-4.1-2b-nar-v2.aimodel
@@ -49,6 +50,8 @@ WHISPER_BASE_EN_V2="whisper-base.en-v2.aimodel"
 WHISPER_SMALL_V2="whisper-small-v2.aimodel"
 WHISPER_MEDIUM_V2="whisper-medium-v2.aimodel"
 WHISPER_LARGE_V3_V2="whisper-large-v3-v2.aimodel"
+NEMOTRON_V2="nemotron-speech-streaming-en-0.6b-v2.aimodel"
+NEMOTRON35_V2="nemotron-3.5-asr-streaming-0.6b-v2.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
 QWEN3_06_V2="qwen3-asr-0.6b-v2.aimodel"
@@ -85,6 +88,10 @@ run "nemotron streaming" "$NEMOTRON" "fox"
 run "nemotron json"      "$NEMOTRON" "text" --format json
 run "nemotron 3.5 en-US" "$NEMOTRON35" "fox" --language en-US
 run "nemotron 3.5 auto"  "$NEMOTRON35" "fox" --language auto
+run "nemotron (v2 asset)" "$NEMOTRON_V2" "the quick brown fox"
+run "nemotron (v2 asset, 160 ms)" "$NEMOTRON_V2" "quick brown fox" --chunk 160
+run "nemotron 3.5 en-US (v2 asset)" "$NEMOTRON35_V2" "the quick brown fox" --language en-US
+run "nemotron 3.5 auto (v2 asset)" "$NEMOTRON35_V2" "quick brown fox" --language auto
 run "parakeet"           "$PARAKEET" "quick brown fox"
 run "cohere"             "$COHERE"   "quick brown fox"
 run "granite"            "$GRANITE"  "quick brown fox"

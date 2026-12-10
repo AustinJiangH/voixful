@@ -192,13 +192,16 @@ final class ModelRegistryTests: XCTestCase {
     /// convert/whisper `--graph v3`), Whisper Small / Medium / Large v3 (`--graph v4`:
     /// the loop with custom Metal attention kernels), Granite TurboCTC / NAR and Granite Speech
     /// 5.0 2B (prefill + the whole greedy decode as one in-graph while loop), Qwen3-ASR 0.6B / 1.7B
-    /// (convert/qwen3-asr `--graph v3`: right-sized prefills, one two-level decode loop, int4 GPTQ LLM).
+    /// (convert/qwen3-asr `--graph v3`: right-sized prefills, one two-level decode loop, int4 GPTQ LLM),
+    /// Nemotron Streaming / Nemotron 3.5 (convert/nemotron-streaming `convert_v2`: NeMo's
+    /// cache-aware chunk contract, fp16 encoder with int8-b32 feed-forward/conv weights).
     static let v2Models: Set<String> = [
         "parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v3", "whisper-large-v3-turbo",
         "whisper-base", "whisper-base.en", "granite-speech-5.0-470m-turboctc",
         "granite-speech-4.1-2b-nar", "granite-speech-5.0-2b",
         "whisper-small", "whisper-medium", "whisper-large-v3",
         "qwen3-asr-0.6b", "qwen3-asr-1.7b",
+        "nemotron-speech-streaming-en-0.6b", "nemotron-3.5-asr-streaming-0.6b",
     ]
 
     func testAssetNameFollowsConvention() throws {
