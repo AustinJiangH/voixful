@@ -62,6 +62,13 @@ public actor WhisperEngine {
     static let decodeLoopName = "whisper_decode_loop"
     /// The asset has `whisper_encode_kv` + `whisper_decode_loop` (one decode dispatch per pass).
     private let hasLoop: Bool
+    /// Right-sized loop (v4 assets): `whisper_decode_loop_m<M>` decodes with an M-row cache;
+    /// a pass that reaches position M - 1 without <|endoftext|> is continued by
+    /// `whisper_decode_loop_c<M-1>` (the full-size loop that prefills the first M - 1
+    /// positions in one parallel pass). nil = the full-size loop only.
+    private let shortLoop: (cap: Int, name: String, cont: String)?
+    static let shortLoopPrefix = "whisper_decode_loop_m"
+    static let contLoopPrefix = "whisper_decode_loop_c"
     /// v2 prompt prefill `whisper_prefill_p<P>k<K>` (P = prompt length), when present.
     private let prefillName: String?
 
@@ -123,6 +130,7 @@ public actor WhisperEngine {
         let names = try ModelBackend.assetFunctions(modelURL: modelURL).names
         self.unroll = Self.pickUnroll(names)
         self.hasLoop = Self.hasDecodeLoop(names)
+        self.shortLoop = hasLoop ? Self.pickShortLoop(names) : nil
         if unroll == nil && !hasLoop {
             guard names.contains("whisper_encode") else { throw ASRError.missingFunction("whisper_encode") }
             guard names.contains("whisper_decode") else { throw ASRError.missingFunction("whisper_decode") }
@@ -230,6 +238,16 @@ public actor WhisperEngine {
         names.contains(encodeKVName) && names.contains(decodeLoopName)
     }
 
+    /// The smallest `whisper_decode_loop_m<M>` that has its continuation
+    /// `whisper_decode_loop_c<M-1>`, or nil.
+    static func pickShortLoop(_ names: Set<String>) -> (cap: Int, name: String, cont: String)? {
+        names.compactMap { n -> Int? in
+            guard n.hasPrefix(shortLoopPrefix) else { return nil }
+            return Int(n.dropFirst(shortLoopPrefix.count))
+        }.filter { $0 > 1 && names.contains("\(contLoopPrefix)\($0 - 1)") }.min()
+            .map { ($0, "\(shortLoopPrefix)\($0)", "\(contLoopPrefix)\($0 - 1)") }
+    }
+
     /// The v2 decoder's K: the largest `whisper_decode_k<K>` when
     /// `whisper_encode_kv` is also present, else nil (0.x asset).
     static func pickUnroll(_ names: Set<String>) -> Int? {
@@ -262,7 +280,7 @@ public actor WhisperEngine {
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         let model = self.model
-        let names = hasLoop ? [Self.encodeKVName, Self.decodeLoopName]
+        let names = hasLoop ? [Self.encodeKVName] + (shortLoop.map { [$0.name, $0.cont] } ?? [Self.decodeLoopName])
             : unroll.map { [Self.encodeKVName, "\(Self.decodeUnrolledPrefix)\($0)"] + (prefillName.map { [$0] } ?? []) }
             ?? ["whisper_encode", "whisper_decode"]
         for name in names
@@ -319,8 +337,7 @@ public actor WhisperEngine {
             }
             let tEnc = CFAbsoluteTimeGetCurrent()
             try Task.checkCancellation()
-            let emitted = try await decodeLoop(
-                try await fn(Self.decodeLoopName), crossK: crossK, crossV: crossV, langToken: langToken)
+            let emitted = try await decodeLoopPass(crossK: crossK, crossV: crossV, langToken: langToken)
             if Self.traceDecode {
                 let tDec = CFAbsoluteTimeGetCurrent()
                 FileHandle.standardError.write(Data(String(
@@ -566,45 +583,75 @@ public actor WhisperEngine {
     /// position i, writes its greedy choice to seq[i + 1] once i + 1 >= nforced (the
     /// prompt length), and stops after choosing <|endoftext|> or at i == limit.
     /// Same prompt, greedy rule and position cap as `decode` / `decodeUnrolled`.
-    private func decodeLoop(
-        _ loopFn: InferenceFunction, crossK: NDArray, crossV: NDArray, langToken: Int32
-    ) async throws -> [Int32] {
+    /// One greedy pass with the loop functions: the right-sized loop first (v4 assets),
+    /// continued at full size when it fills up; else the full-size loop.
+    private func decodeLoopPass(crossK: NDArray, crossV: NDArray, langToken: Int32) async throws -> [Int32] {
         let m = cfg.maxCacheLen
         let prompt = Self.buildPrefix(
             sot: cfg.sot, langToken: langToken, transcribe: cfg.transcribe,
             noTimestamps: cfg.noTimestamps, isMultilingual: cfg.isMultilingual)
-        var seqND = NDArray(shape: [m], scalarType: .int32)
+        var seq = prompt
+        var r: (seq: [Int32], n: Int)
+        if let short = shortLoop, short.cap < m {
+            r = try await runLoop(try await fn(short.name), cap: short.cap, seq: seq, nforced: prompt.count,
+                                  crossK: crossK, crossV: crossV)
+            if let done = Self.emitted(r.seq, n: r.n, cap: short.cap, promptCount: prompt.count, eot: cfg.eot) {
+                return done
+            }
+            // filled up without <|endoftext|>: positions 0 ..< cap are decided (cap - 1 is the
+            // pending choice); the full-size loop prefills 0 ..< cap - 1 and goes on from cap - 1
+            seq = Array(r.seq[0..<short.cap])
+            if Self.traceDecode {
+                FileHandle.standardError.write(Data("[whisper] loop m\(short.cap) full -> \(short.cont)\n".utf8))
+            }
+            r = try await runLoop(try await fn(short.cont), cap: m, seq: seq, nforced: short.cap,
+                                  crossK: crossK, crossV: crossV)
+        } else {
+            r = try await runLoop(try await fn(Self.decodeLoopName), cap: m, seq: seq, nforced: prompt.count,
+                                  crossK: crossK, crossV: crossV)
+        }
+        if let done = Self.emitted(r.seq, n: r.n, cap: m, promptCount: prompt.count, eot: cfg.eot) { return done }
+        FileHandle.standardError.write(Data((
+            "[whisper] warning: hit the \(m)-token decode limit without EOT — "
+            + "transcript is likely TRUNCATED (30 s chunk exceeds the token budget).\n").utf8))
+        return Array(r.seq[prompt.count...min(r.n, m - 1)])
+    }
+
+    /// The generated tokens of a loop pass when it ended on <|endoftext|>, else nil.
+    /// seq[n] is the last choice (step n - 1); generated tokens start at seq[promptCount].
+    static func emitted(_ seq: [Int32], n: Int, cap: Int, promptCount: Int, eot: Int32) -> [Int32]? {
+        guard n < cap else { return nil }
+        var out: [Int32] = []
+        for j in promptCount...min(n, cap - 1) {
+            if seq[j] == eot { return out }
+            out.append(seq[j])
+        }
+        return nil
+    }
+
+    /// Run one loop function: seq0 = `seq` zero-padded to `cap`, limit = cap - 1.
+    private func runLoop(
+        _ loopFn: InferenceFunction, cap: Int, seq: [Int32], nforced: Int, crossK: NDArray, crossV: NDArray
+    ) async throws -> (seq: [Int32], n: Int) {
+        var seqND = NDArray(shape: [cap], scalarType: .int32)
         var sv = seqND.mutableView(as: Int32.self)
-        sv.withUnsafeMutablePointer { p, _, _ in for j in 0..<m { p[j] = j < prompt.count ? prompt[j] : 0 } }
+        sv.withUnsafeMutablePointer { p, _, _ in for j in 0..<cap { p[j] = j < seq.count ? seq[j] : 0 } }
         var nfND = NDArray(shape: [1], scalarType: .int32)
-        nfND.setInt32(at: 0, to: Int32(prompt.count))
+        nfND.setInt32(at: 0, to: Int32(nforced))
         var limitND = NDArray(shape: [1], scalarType: .int32)
-        limitND.setInt32(at: 0, to: Int32(m - 1))
+        limitND.setInt32(at: 0, to: Int32(cap - 1))
         var out = try await loopFn.run(
             inputs: ["seq0": seqND, "nforced": nfND, "limit": limitND, "cross_k": crossK, "cross_v": crossV],
             states: InferenceFunction.MutableViews())
-        guard let seq = out.remove("seq")?.ndArray, let nND = out.remove("n")?.ndArray else {
+        guard let seqOut = out.remove("seq")?.ndArray, let nND = out.remove("n")?.ndArray else {
             throw ASRError.missingOutput("seq/n")
         }
         let n = Int(nND.view(as: Int32.self).withUnsafePointer { p, _, _ in p[0] })
-        var emitted: [Int32] = []
-        var hitEOS = false
-        seq.view(as: Int32.self).withUnsafePointer { p, _, _ in
-            // seq[n] is the last choice (step n - 1); generated tokens start at seq[prompt.count].
-            for j in prompt.count...min(n, m - 1) {
-                if p[j] == cfg.eot { hitEOS = true; break }
-                emitted.append(p[j])
-            }
-        }
+        let toks = seqOut.view(as: Int32.self).withUnsafePointer { p, _, _ in Array(UnsafeBufferPointer(start: p, count: cap)) }
         if Self.traceDecode {
-            FileHandle.standardError.write(Data("[whisper] loop n=\(n) tokens=\(emitted)\n".utf8))
+            FileHandle.standardError.write(Data("[whisper] loop cap=\(cap) n=\(n)\n".utf8))
         }
-        if !hitEOS {
-            FileHandle.standardError.write(Data((
-                "[whisper] warning: hit the \(m)-token decode limit without EOT — "
-                + "transcript is likely TRUNCATED (30 s chunk exceeds the token budget).\n").utf8))
-        }
-        return emitted
+        return (toks, n)
     }
 
     /// Copy `rows` new fp16 cache rows ([L·H, K, D]) into the cache ([L·H, S, D]) at `pos`.

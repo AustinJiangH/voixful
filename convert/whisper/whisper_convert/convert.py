@@ -159,11 +159,22 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
-        "--graph", choices=["v1", "v2", "v3"], default="v1",
+        "--graph", choices=["v1", "v2", "v3", "v4"], default="v1",
         help="v2: whisper_encode_kv (encoder + cross K/V once) + whisper_decode_k<K> "
              "(K greedy steps per dispatch, fp16, composite SDPA) — see fast.py; "
              "v3: whisper_encode_kv + whisper_decode_loop (the whole greedy decode as one "
-             "in-graph while loop); v1: the 0.x whisper_encode / whisper_decode pair")
+             "in-graph while loop); v4: v3 with a cheaper loop step (no cache concat) and one "
+             "loop per --caps capacity; v1: the 0.x whisper_encode / whisper_decode pair")
+    parser.add_argument("--caps", default="",
+                        help="v4: right-sized loop capacities (comma-separated, < --max-decode-tokens), each "
+                             "exported as whisper_decode_loop_m<M> plus its full-size continuation "
+                             "whisper_decode_loop_c<M-1>, next to the full-size whisper_decode_loop")
+    parser.add_argument("--no-full-loop", action="store_true",
+                        help="v4 with --caps: omit the plain full-size whisper_decode_loop (the "
+                             "m<M> + c<M-1> pair covers every pass)")
+    parser.add_argument("--attn", choices=["split", "sdpa", "metal"], default="split", help="v4 self-attention form")
+    parser.add_argument("--softmax16", action="store_true", help="v4: self-attention softmax in fp16")
+    parser.add_argument("--loop-only", action="store_true", help="v3/v4: skip whisper_encode_kv (microbenchmarks)")
     parser.add_argument("--unroll", type=int, default=8, help="v2: decoder steps per dispatch")
     parser.add_argument("--prefill", type=int, default=1,
                         help="v2: also export whisper_prefill_p<P>k<K> (the forced prompt in one "
@@ -180,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
                              "kept fp16 (qkv,o,cq,co,fc1,fc2,lm_head)")
     args = parser.parse_args(argv)
     output_path = Path(args.output)
-    if args.graph in ("v2", "v3") and output_path.exists():
+    if args.graph in ("v2", "v3", "v4") and output_path.exists():
         raise SystemExit(f"{output_path} exists — write to a new path (a stale coreai-cache entry decodes garbage)")
 
     print(f"Loading {args.model_id} ...")
@@ -199,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
 
     encoder_wrapper = WhisperEncoderForCoreAI(model).eval()
     t_enc = trace_t_enc(encoder_wrapper, n_mels, mel_frames)
-    if args.graph in ("v2", "v3"):
+    if args.graph in ("v2", "v3", "v4"):
         _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_path)
         _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model, n_layers, n_heads,
                         vocab, max_cache_len)
@@ -307,9 +318,9 @@ def _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model
     (output_path / "whisper.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    if args.graph in ("v2", "v3"):
+    if args.graph in ("v2", "v3", "v4"):
         manifest = json.loads((output_path / "whisper.json").read_text())
-        manifest.update({"graph": args.graph, "kv_dtype": "float16",
+        manifest.update({"graph": "v3" if args.graph == "v4" else args.graph, "kv_dtype": "float16",
                          **({"decode_unroll": args.unroll} if args.graph == "v2" else {}),
                          "encoder_quantize": args.enc_quantize, "decoder_quantize": args.dec_quantize,
                          **({"decoder_fp16": args.dec_keep_fp16} if args.dec_keep_fp16 else {}),
@@ -320,7 +331,7 @@ def _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model
 def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_path):
     import time
 
-    from .fast import (DECODE_INPUTS, DECODE_OUTPUTS, LOOP_INPUTS, LOOP_OUTPUTS, PREFILL_INPUTS,
+    from .fast import (DECODE_INPUTS, DECODE_OUTPUTS, LOOP_INPUTS, LOOP_LINEARS, LOOP_OUTPUTS, PREFILL_INPUTS,
                        WhisperDecodeK, WhisperDecodeLoop, WhisperEncodeKV, WhisperPrefillK,
                        _patch_branch_conversion, add_fn, decode_example, encode_example, loop_example,
                        prefill_example, quantize_int8_b32, quantize_loop_int8_b32)
@@ -332,9 +343,14 @@ def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_pat
     multi, _ = _decoder_prompt(model, tok, specials, model.config.vocab_size)
     p_len = 4 if multi else 2          # WhisperEngine.buildPrefix
     enc = WhisperEncodeKV(model).eval().half()
-    if args.graph == "v3":
+    if args.graph in ("v3", "v4"):
         _patch_branch_conversion()
-        loop = WhisperDecodeLoop(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0).eval().half()
+        if args.graph == "v4":
+            from .fast import WhisperDecodeLoop4
+            loop = WhisperDecodeLoop4(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0,
+                                      attn=args.attn, softmax32=not args.softmax16).eval().half()
+        else:
+            loop = WhisperDecodeLoop(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0).eval().half()
         if args.enc_quantize == "int8-b32":
             enc = quantize_int8_b32(enc, encode_example(n_mels, mel_frames))
         if args.dec_quantize in ("int8-b32", "int4-b32"):
@@ -347,9 +363,28 @@ def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_pat
             else:
                 loop = quantize_loop_int8_b32(loop, model, eot, t_enc, keep, dtype)
         converter = coreai_torch.TorchConverter()
-        add_fn(converter, enc, encode_example(n_mels, mel_frames), "whisper_encode_kv",
-               ["input_features"], ["cross_k", "cross_v"])
-        add_fn(converter, loop, loop_example(loop), "whisper_decode_loop", LOOP_INPUTS, LOOP_OUTPUTS)
+        if not args.loop_only:
+            add_fn(converter, enc, encode_example(n_mels, mel_frames), "whisper_encode_kv",
+                   ["input_features"], ["cross_k", "cross_v"])
+        if not (args.no_full_loop and args.caps):
+            add_fn(converter, loop, loop_example(loop), "whisper_decode_loop", LOOP_INPUTS, LOOP_OUTPUTS)
+        for cap in sorted({int(c) for c in args.caps.split(",") if c}):
+            assert args.graph == "v4" and cap < max_cache_len
+            from .fast import WhisperDecodeLoop4
+            small = WhisperDecodeLoop4(model, cap, eot, t_enc, p_len if args.prefill else 0,
+                                       attn=args.attn, softmax32=not args.softmax16).eval().half()
+            for name in LOOP_LINEARS:      # the SAME (quantized) Linears: one weight copy in the asset
+                setattr(small, name, getattr(loop, name))
+            add_fn(converter, small, loop_example(small), f"whisper_decode_loop_m{cap}", LOOP_INPUTS, LOOP_OUTPUTS)
+            # its continuation: the full-size loop that prefills positions 0 .. cap-2 in one pass
+            cont = WhisperDecodeLoop4(model, max_cache_len, eot, t_enc, cap - 1,
+                                      attn=args.attn, softmax32=not args.softmax16).eval().half()
+            for name in LOOP_LINEARS:
+                setattr(cont, name, getattr(loop, name))
+            add_fn(converter, cont, loop_example(cont), f"whisper_decode_loop_c{cap - 1}", LOOP_INPUTS, LOOP_OUTPUTS)
+        from .fast import _ATTN_KERNELS
+        if _ATTN_KERNELS:
+            converter.register_custom_kernels(list(_ATTN_KERNELS.values()))
         t0 = time.time()
         prog = converter.to_coreai()
         output_path.parent.mkdir(parents=True, exist_ok=True)

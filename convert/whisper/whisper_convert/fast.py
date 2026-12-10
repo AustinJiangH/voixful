@@ -372,6 +372,191 @@ class WhisperDecodeLoop(WhisperDecodeK):
         return seq, i
 
 
+# ------------------------------------------------------------ custom Metal decode attention
+
+# Index order of Metal 4 `tensor` element access relative to torch's (row-major) order:
+# "rev" = innermost dimension first (t[d, m, h, l] for a torch [l, h, m, d] tensor).
+METAL_INDEX_ORDER = "rev"
+
+
+def _ix(*idx):
+    return ", ".join(reversed(idx)) if METAL_INDEX_ORDER == "rev" else ", ".join(idx)
+
+
+_ATTN_SRC = f"""
+    // one threadgroup (256 threads) per head; M + 1 <= 256, D == 64
+    const int h = int(tg.x);
+    const int t = int(tid.x);
+    const int nv = min(int(nvalid[{_ix('0')}]), MROWS);
+    threadgroup float p[256];
+    threadgroup float red[8];
+    threadgroup float part[4 * 64];
+    float sc = -INFINITY;
+    if (t < nv) {{
+        float acc = 0.0f;
+        for (int d = 0; d < 64; ++d)
+            acc += float(q[{_ix('0', 'h', '0', 'd')}]) * float(kc[{_ix('LI', 'h', 't', 'd')}]);
+        sc = acc * SCALE;
+    }} else if (t == MROWS) {{
+        float acc = 0.0f;
+        for (int d = 0; d < 64; ++d)
+            acc += float(q[{_ix('0', 'h', '0', 'd')}]) * float(kn[{_ix('0', 'h', '0', 'd')}]);
+        sc = acc * SCALE;
+    }}
+    float mx = simd_max(sc);
+    if ((t & 31) == 0) red[t >> 5] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    mx = red[0];
+    for (int j = 1; j < 8; ++j) mx = max(mx, red[j]);
+    float e = (t < nv || t == MROWS) ? exp(sc - mx) : 0.0f;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sm = simd_sum(e);
+    if ((t & 31) == 0) red[t >> 5] = sm;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sm = 0.0f;
+    for (int j = 0; j < 8; ++j) sm += red[j];
+    p[t] = e / sm;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const int d = t & 63;
+    const int pr = t >> 6;
+    float acc = 0.0f;
+    for (int m = pr; m < nv; m += 4)
+        acc += p[m] * float(vc[{_ix('LI', 'h', 'm', 'd')}]);
+    if (pr == 0) acc += p[MROWS] * float(vn[{_ix('0', 'h', '0', 'd')}]);
+    part[pr * 64 + d] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < 64) {{
+        float o_ = part[t] + part[64 + t] + part[128 + t] + part[192 + t];
+        o[{_ix('0', 'h', '0', 't')}] = half(o_);
+    }}
+"""
+
+_ATTN_KERNELS: dict = {}
+import os as _os
+_EXPERIMENT = _os.environ.get("WHISPER_LOOP_EXPERIMENT", "")   # microbenchmarks only
+
+
+def metal_attn_kernel(m_rows: int, scale: float, li: int):
+    """A decode self-attention kernel for one layer: o = softmax([q.K[:n] | q.k_new] * scale)
+    @ [V[:n] | v_new], reading the layer's rows straight out of the [L, H, M, D] cache."""
+    key = (m_rows, li)
+    if key in _ATTN_KERNELS:
+        return _ATTN_KERNELS[key]
+    from coreai.authoring import MetalParameter
+    from coreai_torch import TorchMetalKernel
+
+    def ref(q: torch.Tensor, kc: torch.Tensor, vc: torch.Tensor, kn: torch.Tensor, vn: torch.Tensor,
+            nvalid: torch.Tensor) -> torch.Tensor:
+        K = torch.cat([kc[li:li + 1], kn], dim=2).float()
+        V = torch.cat([vc[li:li + 1], vn], dim=2).float()
+        valid = torch.cat([torch.arange(m_rows, device=q.device) < nvalid.reshape(1).to(q.device),
+                           torch.ones(1, dtype=torch.bool, device=q.device)])
+        sc = (torch.matmul(q.float(), K.transpose(-1, -2)) * scale).masked_fill(~valid, float("-inf"))
+        return torch.matmul(torch.softmax(sc, dim=-1), V).to(q.dtype)
+
+    src = _ATTN_SRC.replace("MROWS", str(m_rows)).replace("SCALE", f"{scale:.9g}f").replace("LI", str(li))
+    k = TorchMetalKernel(
+        name=f"whisper_attn_m{m_rows}_l{li}", input_names=["q", "kc", "vc", "kn", "vn", "nvalid"],
+        result_names=["o"], src=src, torch_defn=ref,
+        metal_params=[MetalParameter("tg", "uint3", "threadgroup_position_in_grid"),
+                      MetalParameter("tid", "uint3", "thread_position_in_threadgroup")])
+    _ATTN_KERNELS[key] = k
+    return k
+
+
+class WhisperDecodeLoop4(WhisperDecodeLoop):
+    """`whisper_decode_loop[_m<M>]` v4: same contract as `WhisperDecodeLoop`, cheaper step.
+
+    - Self-attention without concatenating the cache: the scores against the cache rows
+      (rows >= i masked by an additive bias computed once per step) and against the
+      step's own new row are concatenated (H x (M+1) values), one softmax, and the output
+      is p[:M] @ V_cache + p[M] * v_new. `torch.cat([cache, row])` copied the layer's whole
+      cache twice per layer-step (K and V).
+    - `attn`: "split" (above) or "sdpa" (the v3 concat + composite SDPA, for A/B).
+    - `softmax32`: softmax in fp32 (True) or fp16.
+    The capacity M (= cache rows = seq length) is a constructor argument, so one asset can
+    carry several right-sized loops (the engine picks the smallest that fits and reruns
+    the next one up when a pass ends at the limit without <|endoftext|>)."""
+
+    def __init__(self, model, max_cache: int, eot: int, t_enc: int, prompt: int = 0,
+                 attn: str = "split", softmax32: bool = True):
+        super().__init__(model, max_cache, eot, t_enc, prompt)
+        self.attn, self.softmax32 = attn, softmax32
+        # custom kernels are built outside the traced forward (one per layer: the layer
+        # index and scale are baked into the source)
+        self._kerns = [metal_attn_kernel(max_cache, self.D ** -0.5, li) for li in range(self.L)] \
+            if attn == "metal" else []
+        if attn == "metal":
+            assert max_cache < 256 and self.D == 64
+            self.register_buffer("k_grid", torch.tensor([256 * self.H, 1, 1], dtype=torch.uint32))
+            self.register_buffer("k_tg", torch.tensor([256, 1, 1], dtype=torch.uint32))
+            self.register_buffer("k_shape", torch.tensor([1, self.H, 1, self.D], dtype=torch.uint32))
+
+    def forward(self, seq0, nforced, limit, cross_k, cross_v):
+        from torch._higher_order_ops.while_loop import while_loop
+
+        L, H, D, M = self.L, self.H, self.D, self.M
+        hidden, scale = H * D, D ** -0.5
+        arange_m = self.arangeM
+
+        def cond(i, stop, seq, kc, vc):
+            return ((i < limit) & (stop == 0)).any()
+
+        def self_attn(li, q, k, v, kc, vc, bias, mask, i=None):
+            if self.attn == "metal":
+                return self._kerns[li].torch_custom_op(q, kc, vc, k, v, i, self.k_grid, self.k_tg, self.k_shape)
+            if self.attn == "sdpa":
+                return F.scaled_dot_product_attention(q, torch.cat([kc[li:li + 1], k], dim=2),
+                                                      torch.cat([vc[li:li + 1], v], dim=2), attn_mask=mask, scale=scale)
+            q = q * scale
+            s = torch.cat([torch.matmul(q, kc[li:li + 1].transpose(-1, -2)) + bias,
+                           (q * k).sum(-1, keepdim=True)], dim=-1)                    # [1,H,1,M+1]
+            p = torch.softmax(s.float() if self.softmax32 else s, dim=-1).to(q.dtype)
+            return torch.matmul(p[..., :M], vc[li:li + 1]) + p[..., M:] * v
+
+        def body(i, stop, seq, kc, vc):
+            tok = torch.gather(seq, 0, i).to(torch.int64)
+            x = self.embed(tok) + F.embedding(i.to(torch.int64), self.pos_table)          # [1,d]
+            valid = (arange_m < i).view(1, 1, 1, M)
+            bias = torch.where(valid, 0.0, -30000.0).to(KV_DTYPE)
+            mask = torch.cat([valid, torch.ones(1, 1, 1, 1, dtype=torch.bool)], dim=-1) if self.attn == "sdpa" else None
+            nks, nvs = [], []
+            for li in range(L):
+                qkv = self.qkv[li](self.ln1[li](x)).view(1, 3 * H, 1, D)
+                q, k, v = qkv[:, :H], qkv[:, H:2 * H], qkv[:, 2 * H:]
+                nks.append(k)
+                nvs.append(v)
+                o = self_attn(li, q, k, v, kc, vc, bias, mask, i)
+                x = x + self.o[li](o.view(1, hidden))
+                q = self.cq[li](self.ln2[li](x)).view(1, H, 1, D)
+                if _EXPERIMENT == "nocross":
+                    o = q
+                else:
+                    o = F.scaled_dot_product_attention(q, cross_k[li:li + 1], cross_v[li:li + 1], scale=scale)
+                x = x + self.co[li](o.view(1, hidden))
+                x = x + self.fc2[li](F.gelu(self.fc1[li](self.ln3[li](x))))
+            nxt = self._greedy(x).to(torch.int32)
+            idx = i.view(1, 1, 1, 1).expand(L, H, 1, D).to(torch.int64)
+            kc = kc.scatter(2, idx, torch.cat(nks, 0))
+            vc = vc.scatter(2, idx, torch.cat(nvs, 0))
+            gen = (i + 1) >= nforced
+            seq = torch.where(gen & (arange_m == i + 1), nxt, seq)
+            return i + 1, (gen & (nxt == self.eot)).to(torch.int32), seq, kc, vc
+
+        if self.prompt:
+            P = self.prompt
+            first, kc0, vc0 = self._prefill(seq0, cross_k, cross_v)
+            gen = nforced <= P
+            seq0 = torch.where(gen & (arange_m == P), first, seq0)
+            init = (torch.full((1,), P, dtype=torch.int32), (gen & (first == self.eot)).to(torch.int32),
+                    seq0, kc0, vc0)
+        else:
+            init = (torch.zeros(1, dtype=torch.int32), torch.zeros(1, dtype=torch.int32), seq0,
+                    torch.zeros(L, H, M, D, dtype=KV_DTYPE), torch.zeros(L, H, M, D, dtype=KV_DTYPE))
+        i, _, seq, _, _ = while_loop(cond, body, init)
+        return seq, i
+
+
 def loop_example(m: WhisperDecodeLoop):
     cross = (m.L, m.H, m.t_enc, m.D)
     return (torch.zeros(m.M, dtype=torch.int32), torch.tensor([4], dtype=torch.int32),
