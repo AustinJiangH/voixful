@@ -255,7 +255,7 @@ build minus one):
 
 ```sh
 python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-0.6B --windows 1200,2000,3000 \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel          # ~70 s, 8.6 GB peak RSS
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
 python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-1.7B \
     --windows 1200,1600,2000,2400,2700,3000 \
     --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel          # ~72 s, 18.5 GB peak RSS
@@ -356,6 +356,84 @@ over MLX 4-bit, so the shipped builds are int4 throughout. Tried without gain: c
 kernels with the RMSNorm / SwiGLU / residual fused (MLP no faster than MPSGraph's; with q/k/v and
 o as custom GEMVs too, specialization ran > 150 s in MPSGraph's MemrefDeallocationPass); asymmetric
 int4 (uint4 + zero point: 1.6x slower than int8).
+
+## v4 graph (`--graph v4`): same contract as v3, fewer kernels and fewer head bytes — shipped as `<id>-v2.aimodel` (2026-12-10, seventh pass)
+
+```sh
+python -m qwen3_asr_convert.convert --graph v4 --model Qwen/Qwen3-ASR-0.6B \
+    --windows 1200,1600,2000,2400,2700,3000 --llm-block 64 --loop-opts fattn --head2 256 \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+python -m qwen3_asr_convert.convert --graph v4 --model Qwen/Qwen3-ASR-1.7B \
+    --windows 1200,1600,2000,2400,2700,3000 --llm-block 32 --loop-opts fattn --head2 256 \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel          # ~90 s, 20.7 GB peak RSS
+```
+
+`qwen3_asr_convert/fast4.py`. Functions and engine contract are v3's (`encode_<W>`, `prefill_q3_<W>`, ONE
+`decode_q3` loop); the manifest says `"graph": "v4"` and the engine treats it as v3. All weights stay int8.
+
+- **`fattn`**: the step's q/k RMSNorm and RoPE run inside the attention kernel (input: the raw qkv GEMV
+  row; output: o plus the step's own normed/rotated k and v rows). Still one custom kernel per layer.
+- **`--head2 K`**: exact two-stage lm_head argmax. The int8 head rows q (the tied int8 embedding table,
+  one scale s per 32 channels) split exactly into q = 16·hi + lo + 8 with hi, lo int4. P = (16s·hi)·x +
+  8·Σ_b s_b·Σx_b (an int4 GEMV + a [V,32] scale GEMV) and |R| = |(s·lo)·x| ≤ B_r = Σ_b ||s_b·lo_rb||·||x_b||
+  (per-32-channel Cauchy–Schwarz, a constant [V,32] table); U = P + B bounds every logit. The K rows of
+  largest U get exact int8 logits from the embedding rows; the best is accepted when it beats the
+  (K+1)-th U by 0.25 (fp16 rounding), otherwise a `torch.cond` computes P + R for every row. On CPU
+  replay of 940 decode steps the certificate held on 97 % of steps (K = 256; K = 64: 90 %; a per-row bound
+  instead of per-block: 93 % / 87 %). A build with the fallback forced on every step gave the same 49
+  transcripts as the certified build.
+- **`--llm-block`**: input channels per int8 scale in the decoder Linears (v3: 32). 64 on the 0.6B
+  (parity 42 vs 43 at 32); the 1.7B keeps 32 (64 gave 41/49, below the rule).
+- 0.6B windows 12/16/20/24/27/30 s (v3: 12/20/30).
+
+Measured (M5 Pro, GPU; warm median of 10 after 2; A B A B against mlx-audio 0.6.10, two rounds; other
+apps held "Device Utilization" at 80–98 % before every batch):
+
+| | v4 (shipped) | v3 int8 (previous) | MLX 4-bit | MLX 6-bit | MLX 8-bit |
+|---|---|---|---|---|---|
+| 0.6B 10.0 s | **120.7–128.1** | 130.3–137.8 | 126.7–136.0 | 134.1–144.8 | 159.2–173.8 |
+| 0.6B 25.7 s | 232.7–243.3 | 255.1–267.8 | **221.9–237.2** | 245.0–262.6 | 273.9–292.5 |
+| 1.7B 10.0 s | 280.0–284.4 | 296.6–302.3 | **217.0–226.7** | 273.4–284.4 | 316.5–332.5 |
+| 1.7B 25.7 s | 497.2–497.7 | 521.0–538.8 | **392.6–408.6** | 489.2–521.3 | 565.3–585.6 |
+| parity 0.6B / 1.7B (this pass's set) | 42 / 45 | 42 / 44 | 10 / 18 | 23 / 33 | 25 / 33 (sixth pass) |
+
+Every build tried this pass (0.6B unless noted; ms/step = 200 forced loop steps, prompt 171 rows):
+
+| build | ms/step | parity /49 |
+|---|---|---|
+| v3 int8 loop (wired before) | 3.50 | 42 |
+| fattn | 3.31 | 42 |
+| int8 block 64 / 128 | 3.43 / 3.39 | — / 40 |
+| fattn + block 128 | 3.20 | 40 |
+| fattn + head2 (head re-quantized |q| ≤ 119) | — | 37 |
+| fattn + head2 (exact nibbles of the int8 head) | fast path −0.15, fallback +0.25 | 43 (fallback forced: same 49 transcripts) |
+| + six windows | — | 43 |
+| + block 64 (**shipped 0.6B**) | — | 42 |
+| 1.7B fattn / + head2 (**shipped 1.7B**) / + block 64 | — | 45 / 45 / 41 |
+| attention without a custom kernel (MPSGraph matmuls over the 4 row sets) | 5.11 | — |
+| attention kernel with one key row per thread (no simd_sum) | +0.10 | — |
+| 6-bit weights as int4 + int2 GEMV pairs (all Linears) | 4.38 (int8 3.76, same batch) | — |
+| native uint6 (`torch.uint6`) | coreai backend refuses the dtype | — |
+
+Where the v3 step went (ablations, 200 steps, 3.50 ms/step): lm_head + argmax 0.65 (166 MB at ~255 GB/s),
+MLP 1.22, attention kernel incl. the MPSGraph↔custom-kernel switch 0.40 (prompt 20 → 400 rows: +0.22),
+o GEMV 0.25, q/k norms 0.13, RoPE 0.14, input norms 0.03 + 0.07, embedding 0.04, the K/V block scatter
+and the outer fold ~0, loop bookkeeping ~0.1; by subtraction the qkv GEMV ~0.48. The old "rest ~1.5 ms"
+is the qkv and o GEMVs (176 MB per step) plus ~0.15 ms of embedding / RoPE angles / token bookkeeping:
+weight bandwidth, not overhead. Total weight bytes per 0.6B step ≈ 633 MB → ~180 GB/s end to end.
+
+1.7B bandwidth: 1.41 G decoder weights + 311 M head → ~1.83 GB per step in int8 with scales (v4 fast
+head path ~1.71 GB); measured ~7.0–7.6 ms/step (trace and batch split) ⇒ ~225–245 GB/s. MLX 4-bit (4.5 bits incl. group scales/biases)
+reads ~0.97 GB, ~4.7 ms/step (from its enc+prefill+1-token split); MLX 8-bit ~7.9 ms. The decode is
+memory-bound, so int8 cannot reach 4-bit speed (inferred floor at the measured bandwidth: ≥ 7 ms/step).
+
+int4 sensitivity screen (CPU teacher-forced fake quant over the 49 reference sequences — a clip is
+text-identical under greedy decoding iff every teacher-forced argmax matches — int8 base 46/49 for the
+1.7B, 41/49 for the 0.6B; int4 = per-32 symmetric with squared-error scale search): 1.7B head 34;
+gate_up layers 0–6 / 7–13 / 14–20 / 21–27: 29 / 43 / 38 / 40; down 36 / 40 / 38 / 35; qkv 33 / 39 / 28 / 36;
+o 40 / 43 / 40 / 44; gate_up in fours 0–3 … 24–27: 35 / 39 / 40 / 44 / 37 / 38 / 41. 0.6B: down (all
+layers) 21, head 28, gate_up layers 0–3 alone 30. Every placement big enough to matter costs ≥ 3 clips
+on CPU (device parity sits 1 below CPU), so no int4 placement was built.
 
 ## License
 
