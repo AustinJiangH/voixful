@@ -6,7 +6,8 @@
 # Usage:
 #   scripts/verify-backends.sh [MODELS_DIR]
 #
-# MODELS_DIR (default: ~/repos/voixful-models) holds the palette4 assets, each
+# MODELS_DIR (default: ~/repos/voixful-models) holds the assets: the shipped
+# <id>-v2.aimodel builds and, where still kept, the older 0.x palette4 builds. Each is
 # self-contained (pieces.txt bundled inside the .aimodel dir). Any backend whose
 # asset is missing is SKIPPED (not failed), so a partial model set still passes:
 #   nemotron-speech-streaming-en-0.6b-palette4.aimodel
@@ -23,7 +24,7 @@
 #   qwen3-asr-1.7b-palette4.aimodel / qwen3-asr-1.7b-v2.aimodel
 #   granite-speech-5.0-2b-palette4.aimodel / granite-speech-5.0-2b-v2.aimodel
 #   cohere-transcribe-2.0-nano-v2.aimodel / cohere-transcribe-2.0-v2.aimodel
-#     (Cohere Transcribe 2 ships palette8 — chosen by measurement)
+#     (Cohere Transcribe 2 v2: int8 fast encoder + fp16 decoder companion + timestamp heads)
 #
 # Builds release if needed, runs each present backend on fixtures/sample.wav, and
 # checks the transcript. Exits non-zero on any failure.

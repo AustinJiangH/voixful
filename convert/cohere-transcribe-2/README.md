@@ -17,7 +17,7 @@ not gated. This is a different architecture from `convert/cohere-transcribe`
 > `AustinJiangH/voixful-cohere-transcribe-2.0` (repo root = the `.aimodel`
 > contents; both `models.json` entries are downloadable).
 >
-> **v2 builds** (not published): `cohere-transcribe-2.0-nano-v2.aimodel` (610 MB)
+> **v2 build contents:** `cohere-transcribe-2.0-nano-v2.aimodel` (610 MB)
 > and `cohere-transcribe-2.0-v2.aimodel` (2443 MB) — the [fast encoder](#fast-encoder-v2)
 > (composite ops, fused weights, int8 per-32-block weights) in six windows, the
 > fused decoder companion with prompt prefill, and split word-timestamp heads,
@@ -259,7 +259,7 @@ python -m cohere2_convert.decoder --model 2.0 \
 ```
 
 (`--unroll 4,8` for several K, `--dtype float32`.) The `-dec16` assets are the
-shipped `palette8` assets plus this subdirectory. Their encoder functions are
+0.5.0 `palette8` assets plus this subdirectory. Their encoder functions are
 byte-identical, so nothing is re-palettized. Sizes: Nano decoder 145 MB (asset
 573 MB), 2.0 decoder 257 MB (asset 2.2 GB). `Cohere2Engine` uses the companion
 when `decoder.aimodel/decoder.json` exists and falls back to `step_cohere2`
@@ -301,8 +301,8 @@ For reference, mlx-audio 0.6.10 runs the same model in bf16 at 1.7 ms/token
 real kernels per step against MLX's fused attention / norm kernels.
 
 Parity on the 29 clips (vs upstream fp32, explicit language, clean mode):
-Nano **28/29** token-exact (shipped palette8 decoder: 25/29), mean WER vs
-upstream 0.17 % (0.23 %). 2.0 **27/29** (shipped: 29/29), 0.17 % (0). The two
+Nano **28/29** token-exact (0.5.0 palette8 decoder: 25/29), mean WER vs
+upstream 0.17 % (0.23 %). 2.0 **27/29** (0.5.0 palette8: 29/29), 0.17 % (0). The two
 2.0 diffs are a dropped Japanese comma and "p.n.e." → "p.n. erą". An fp32
 build of the companion gives the same 27/29, so fp16 is not the cause.
 
@@ -321,7 +321,10 @@ NeMo's front end, which the Swift engine ports; transformers' default adds a
 seeded 1e-5 dither (`--dither` reproduces it). Token agreement uses the ids the
 engine prints under `COHERE2_TRACE=1`.
 
-## Measurements (M5 Pro, encoder + decoder on the ANE)
+## Measurements of the first builds (0.5.0, palette8; M5 Pro, "ANE" placement)
+
+> This section measures the 0.5.0 palette builds; "shipped" here means shipped in 0.5.0.
+> The current `<id>-v2.aimodel` builds are measured in [Fast encoder (v2)](#fast-encoder-v2).
 
 Parity columns: 29 clips (2 FLEURS clips × 14 languages + `fixtures/sample.wav`),
 language explicit, `clean` mode, vs upstream transformers fp32 (dither 0). "WER

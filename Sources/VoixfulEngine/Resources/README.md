@@ -21,7 +21,7 @@ catalog; nothing is hard-coded.
 rawValue: `nemotron` \| `parakeet` \| `cohere` \| `granite` \| `canary` \|
 `whisper` \| `qwen3` \| `turboctc` \| `granite5` \| `cohere2`) · `architecture` · `upstreamRepo` (attribution) · `streaming` (bool) ·
 `languages` (BCP-47 codes) · `params` (e.g. `"0.6B"`) · `convertedSizeMB` (int,
-the shipped `.aimodel` size on disk — palette4, or palette8 for Cohere Transcribe 2) · `singlePassWindowSeconds` (number, or
+the shipped `.aimodel` size on disk — the `<id>-v2.aimodel` build, or palette4 for the gated Cohere Transcribe 03-2026) · `singlePassWindowSeconds` (number, or
 `null` for a native-streaming backend) · `accuracy` (0–10 int) · `speed` (0–10
 int) · `shortDescription` · `wer` (number or `null`, Open ASR Leaderboard mean) ·
 `license` (SPDX-ish) · `excludeFromDownloads` (bool) · optional
@@ -59,8 +59,8 @@ nemotron-3.5 / qwen3-asr-0.6b (not on the leaderboard → unknown) → 3.
 
 ### `speed` — bucketed from native-streaming vs. full-context single-pass latency
 
-Latencies are the warm per-utterance pass numbers measured on M5 Pro (README
-"Performance knobs & measured baselines").
+Latencies are warm single-pass numbers measured on M5 Pro (README "Performance",
+mainly the "Speed against MLX" table; the 25.7 s clip where both clips were timed).
 
 | Condition | speed |
 |---|---|
@@ -71,23 +71,21 @@ Latencies are the warm per-utterance pass numbers measured on M5 Pro (README
 | ≤ 3.0 s | 3 |
 | slower | 2 |
 
-Applied: nemotron / nemotron-3.5 (streaming) → 10 · parakeet v2/v3 (~0.07 s) → 9 · granite /
-cohere (~0.29 s) → 7 · whisper-base / whisper-base.en (v2 assets: ~0.04 s on the 25.7 s clip) → 9 · whisper-small (v2 asset: ~0.09 s on the
-25.7 s clip) → 9 · whisper-large-v3-turbo (~0.9 s) → 5 · whisper-medium (v2 asset: ~0.23 s on 25.7 s) → 7 ·
+Applied: nemotron / nemotron-3.5 (streaming) → 10 · parakeet v2/v3 (v2 assets: ~0.05 / ~0.07 s on
+25.7 s) → 9 · granite-speech-5.0-470m-turboctc (v2 asset: ~0.02 s on 25.7 s) → 9 · granite NAR (v2
+asset: ~0.13 s on 25.7 s) → 7 · cohere 03-2026 (palette4 asset: ~0.29 s on the 5.5 s clip) → 7 · whisper-base / whisper-base.en (v2 assets: ~0.04 s on the 25.7 s clip) → 9 · whisper-small (v2 asset: ~0.09 s on the
+25.7 s clip) → 9 · whisper-large-v3-turbo (v2 asset: ~0.16 s on 25.7 s) → 7 · whisper-medium (v2 asset: ~0.23 s on 25.7 s) → 7 ·
 whisper-large-v3 (v2 asset: ~0.41 s on 25.7 s) → 7 ·
-granite-speech-5.0-2b (v2 asset: ~0.61 s on the 25.7 s clip, 0.31 s on 10 s; one in-graph decode loop per pass) → 5 ·
+granite-speech-5.0-2b (v2 asset: ~0.63 s on the 25.7 s clip, 0.33 s on 10 s; one in-graph decode loop per pass) → 5 ·
 qwen3-asr-0.6b (v2 asset, int8 v4 graph: ~0.24 s on the 25.7 s clip, one decode loop function) → 7 · qwen3-asr-1.7b (v2 asset, int8 v4 graph: ~0.50 s on 25.7 s) → 7 ·
-cohere-transcribe-2.0-nano (~0.22 s) / cohere-transcribe-2.0 (~0.41 s) → 7 ·
+cohere-transcribe-2.0-nano / cohere-transcribe-2.0 → 7 (scored on the first 0.5.0 builds, ~0.22 / ~0.41 s;
+the v2 assets take ~0.094 / ~0.19 s on 25.7 s, which would put Nano at 9; its score has not been updated) ·
 canary-qwen-2.5b (v2 asset: 0.48–0.52 s on the 25.7 s clip under 90–98 % GPU load from other apps, on the 0.5 s edge; one decode loop function for both passes) → 5.
 
 ## Estimated vs. measured
 
-`convertedSizeMB` is **measured** (`du -sm` of the published palette4 asset).
-Canary and Granite TurboCTC were measured on their release-toolchain builds
-(coreai-core 1.0.0b3; Canary's fp16-KV build is larger than the earlier beta
-build). Every other entry is still the beta build's size, which the release
-rebuilds match to within ~10 MB. Cohere's size is measured locally only (not
-published); the Qwen3-ASR, Granite Speech 5.0 and Nemotron 3.5 sizes are of the
-published 2026-12 builds (coreai-core 1.0.0). `wer`
+`convertedSizeMB` is **measured** (`du -sm` of the shipped `<id>-v2.aimodel`).
+The gated Cohere Transcribe 03-2026 is the exception: its size is of a locally
+built palette4 asset (not published). `wer`
 values are Open ASR Leaderboard means; the Whisper figures are the published
 English WERs for each checkpoint.

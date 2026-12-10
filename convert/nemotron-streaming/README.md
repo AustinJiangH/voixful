@@ -42,6 +42,8 @@ huggingface-cli login
 
 ## Run
 
+> This section is the original (0.x) palette build. The shipped asset is `<id>-v2.aimodel` (built with `convert_v2`); see [v2 assets](#v2-assets-convert_v2--shipped-as-id-v2aimodel).
+
 ```sh
 python -m nemotron_convert.convert --output ./nemotron-streaming.aimodel
 ```
@@ -56,7 +58,8 @@ Output: a single FP16 `.aimodel` at `--output`. Add `--quantize palette4` for th
 
 ## Nemotron 3.5 ASR (multilingual, 40 locales)
 
-The same pipeline converts `nvidia/nemotron-3.5-asr-streaming-0.6b`
+The same pipeline converts `nvidia/nemotron-3.5-asr-streaming-0.6b` (the commands below build the
+0.x palette asset; the shipped one comes from `convert_v2`, see [v2 assets](#v2-assets-convert_v2--shipped-as-id-v2aimodel))
 (`EncDecRNNTBPEModelWithPrompt`; needs **nemo-toolkit ≥ 3.0.0**, i.e. NeMo 26.06 —
 install it unpinned, it needs pydantic ≥ 2.10, which coreai-opt ≥ 0.5 accepts):
 

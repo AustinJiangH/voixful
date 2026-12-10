@@ -181,18 +181,19 @@ final class ModelRegistryTests: XCTestCase {
         }
     }
 
-    /// The install asset follows the `<id>-palette4.aimodel` naming the
-    /// convert pipelines emit. The v2 builds are `<id>-v2.aimodel`: Cohere
+    /// Every shipped install asset is a v2 build named `<id>-v2.aimodel`; the only
+    /// `<id>-palette4.aimodel` left is the gated Cohere Transcribe 03-2026, which is
+    /// not redistributed. The v2 builds: Cohere
     /// Transcribe 2 (int8 fused-op encoder, fp16 decoder companion, timestamp
     /// heads — convert/cohere-transcribe-2/README.md), Parakeet v2/v3 (fp16
-    /// int8-b32 fused-op encoder + CPU decode sidecar — convert/parakeet-tdt)
+    /// int8-b32 fused-op encoder + CPU decode sidecar — convert/parakeet-tdt),
     /// Whisper Large v3 Turbo (cross K/V once, 8 decoder steps per
     /// dispatch, prompt prefill — convert/whisper) and Whisper Base / Base
     /// English (the same with the whole decode as one in-graph while loop,
     /// convert/whisper `--graph v3`), Whisper Small / Medium / Large v3 (`--graph v4`:
-    /// the loop with custom Metal attention kernels), Granite TurboCTC / NAR and Granite Speech
+    /// the loop with custom Metal attention kernels), Granite TurboCTC / NAR (fp16, int8-b32, no decode loop) and Granite Speech
     /// 5.0 2B (prefill + the whole greedy decode as one in-graph while loop), Qwen3-ASR 0.6B / 1.7B
-    /// (convert/qwen3-asr `--graph v3`: right-sized prefills, one two-level decode loop, int4 GPTQ LLM),
+    /// (convert/qwen3-asr `--graph v4`: right-sized prefills, one two-level decode loop, int8 LLM),
     /// Nemotron Streaming / Nemotron 3.5 (convert/nemotron-streaming `convert_v2`: NeMo's
     /// cache-aware chunk contract, fp16 encoder with int8-b32 feed-forward/conv weights),
     /// Canary-Qwen 2.5B (convert/canary-qwen `convert_v2`: FastConformer int8 encoder, right-sized

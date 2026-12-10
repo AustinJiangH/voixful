@@ -45,6 +45,8 @@ uv pip install "pydantic>=2.6,<2.10"
 
 ## Convert
 
+> This section is the original (0.x) palette build. The shipped asset is `granite-speech-4.1-2b-nar-v2.aimodel`; see [v2 graphs](#v2-graphs---graph-v2-granite_convertfastpy).
+
 ```sh
 python -m granite_convert.convert --output granite-nar-palette4.aimodel \
     [--windows 200,400,800,1600] [--quantize none|palette4|palette6] \

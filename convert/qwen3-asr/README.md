@@ -7,12 +7,14 @@ decoder — but multilingual (52 languages/dialects, with built-in language ID) 
 available in two small sizes. Pure ASR: unlike Canary there is **no** second
 formatting pass.
 
-> **Status: both sizes converted and validated on-device** (M5 Pro, macOS 27,
-> coreai-core 1.0.0 / coreai-torch 0.4.4). Each transcribes `fixtures/sample.wav`
-> correctly through the Swift runtime (`VoixfulQwen3ASR`). Neither `.aimodel` is
-> published to Hugging Face yet, so both `models.json` entries stay
-> `excludeFromDownloads: true`. To run one, convert it locally and import it, as
-> with Cohere.
+> **Status: both sizes converted, validated on-device and published.** The shipped
+> assets are `qwen3-asr-0.6b-v2.aimodel` (981 MB) and `qwen3-asr-1.7b-v2.aimodel`
+> (2438 MB), built with the [v4 graph](#v4-graph---graph-v4-same-contract-as-v3-fewer-kernels-and-fewer-head-bytes--shipped-as-id-v2aimodel-2026-12-10-seventh-pass)
+> and int8 weights; they run on the GPU and are on Hugging Face as
+> `AustinJiangH/voixful-qwen3-asr-0.6b` / `-1.7b`.
+>
+> The table and the sections up to "v2 graph" below describe the original (0.x) palette
+> builds, which ran the encoder on the CPU and the decoder on the ANE:
 
 | Asset | Palette | Size | Warm pass (5.5 s clip) | Fixture |
 |---|---|---|---|---|
@@ -109,7 +111,7 @@ workable for the 0.6B (it reproduces the reference transcript), but on the 1.7B 
 machine and had to be killed. For the 1.7B, skip it and validate on-device instead
 (`voixful transcribe`, or the gated `BackendIntegrationTests/testQwen3ASRTranscribes`).
 
-## Palette scheme: 4-bit encoder, 6-bit decoder (both sizes)
+## Palette scheme of the 0.x assets: 4-bit encoder, 6-bit decoder (both sizes)
 
 Measured with the torch reference path (`fixtures/sample.wav`):
 
@@ -118,7 +120,7 @@ Measured with the torch reference path (`fixtures/sample.wav`):
 | fp32 | "The quick brown fox … This is **the** test of the speech recognition system." |
 | enc palette4 + dec fp32 | "The quick brown fox … This is **a** test of the speech recognition system." |
 | enc palette4 + dec **palette4** | **collapses**: emits `.\n` until the token cap |
-| enc palette4 + dec palette6 (shipped) | "The quick brown fox jumps over the lazy dog. This is a test of the speech recognition system." (on-device) |
+| enc palette4 + dec palette6 (0.x asset) | "The quick brown fox jumps over the lazy dog. This is a test of the speech recognition system." (on-device) |
 
 The 4-bit decoder collapse is **not** a small-model artifact. The 0.6B and the 1.7B
 decoders both fail at 4-bit, so `--decoder-quantize auto` floors the decoder at
@@ -126,7 +128,7 @@ palette6 for both sizes. Keeping the tied `embed_tokens`/`lm_head` at full preci
 was tried on the 0.6B. It did not fix the ANE accuracy issue (that one is an fp16
 encoder-compute effect, below) and doubled the asset, so it is not used.
 
-## Compute placement & accuracy (measured, M5 Pro)
+## Compute placement & accuracy of the 0.x assets (measured, M5 Pro)
 
 The engine specializes the asset twice (an encoder instance and a decoder instance;
 Core AI has no per-function options API). The **default is encode→CPU,
@@ -247,9 +249,9 @@ carry three loop functions, which the playbook's fourth-pass rule now forbids fo
 The gap to the fastest MLX build (4-bit) is ~45 % on the 0.6B; the custom-Metal-attention route
 that closed Whisper's gap was not applied here (not enough time this pass).
 
-## v3 graph (`--graph v3`): right-sized prefill, one two-level decode loop — shipped as `<id>-v2.aimodel` with int8 weights (2026-12-10)
+## v3 graph (`--graph v3`): right-sized prefill, one two-level decode loop — shipped as `<id>-v2.aimodel` with int8 weights (2026-12-10), then replaced by the v4 graph
 
-**Shipped since 2026-12-10: int8 everywhere** (accuracy first — the int4 builds below lost too much
+**Shipped on 2026-12-10 until v4 replaced it: int8 everywhere** (accuracy first — the int4 builds below lost too much
 parity; rule: a wired build must be text-identical to upstream on at least as many clips as our int8
 build minus one):
 
@@ -330,7 +332,7 @@ the calibration transcripts, 42 GB peak RSS for the 1.7B.
 Measured (M5 Pro, GPU, warm median of 10 after 2, alternating with mlx-audio 0.6.10 A B A B, two
 rounds, "Device Utilization %" 0–44 % from other apps before the batches):
 
-| | v3 (shipped) | MLX 4-bit | MLX 6-bit | MLX 8-bit | v2 (int8, unshipped; timing and parity from the fourth pass) | published palette |
+| | v3 int4 GPTQ (briefly shipped, replaced) | MLX 4-bit | MLX 6-bit | MLX 8-bit | v2 (int8, unshipped; timing and parity from the fourth pass) | published palette |
 |---|---|---|---|---|---|---|
 | 0.6B, 10.0 s / 25.7 s | **99–103 / 202–212 ms** | 124–130 / 218–230 | 137–140 / 251–253 | 158–160 / 281 | 170 / 334 | wrong text |
 | 1.7B, 10.0 s / 25.7 s | **199–200 / 348 ms** | 213 / 385 | 286 / 498–523 | 333–347 / 622–634 | 346 / 619–629 | empty text |
@@ -352,7 +354,7 @@ GEMVs, embedding, cache update, loop) ~1.5. The two-level loop then brought the 
 2.8 ms/step. int4 accuracy (0.6B, parity): round-to-nearest 17–18/49, squared-error scale search 18,
 GPTQ 20, int8 42–43; 16-column blocks no better; int8 lm_head +1; int8 in the first or the last four
 layers +2 each (fake-quant screens on CPU) — the int8 layers would cost most of the 25.7 s margin
-over MLX 4-bit, so the shipped builds are int4 throughout. Tried without gain: custom int8 GEMV
+over MLX 4-bit, so the int4 builds (since replaced by int8) were int4 throughout. Tried without gain: custom int8 GEMV
 kernels with the RMSNorm / SwiGLU / residual fused (MLP no faster than MPSGraph's; with q/k/v and
 o as custom GEMVs too, specialization ran > 150 s in MPSGraph's MemrefDeallocationPass); asymmetric
 int4 (uint4 + zero point: 1.6x slower than int8).

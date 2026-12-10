@@ -78,6 +78,8 @@ export TORCH_EXTENSIONS_DIR=$PWD/.venv/torch_extensions   # private JIT cache (s
 
 ## Run
 
+> This section is the original (0.x) palette build. The shipped asset is `granite-speech-5.0-2b-v2.aimodel`; see [v2 graph](#v2-graph-the-whole-pass-in-two-dispatches---graph-v2).
+
 ```sh
 python -m granite5_convert.reference --wav ../../fixtures/sample.wav       # HF ground truth
 python -m granite5_convert.parity --wav ../../fixtures/sample.wav          # wrappers vs HF
@@ -90,7 +92,7 @@ python -m granite5_convert.convert --output granite-speech-5.0-2b-palette4.aimod
 once, runs a pure-torch self-check on `--check-wav`, then exports. It refuses to
 overwrite an existing output path.
 
-## Compression & compute placement (measured, M5 Pro)
+## Compression & compute placement of the 0.x palette build (measured, M5 Pro)
 
 **Compression.** Encoder+projector palette4; LLM chosen by accuracy (pure-torch
 self-check of the palettized weights vs the fp32 HF reference):
@@ -98,9 +100,9 @@ self-check of the palettized weights vs the fp32 HF reference):
 | LLM | `fixtures/sample.wav` | `multilingual_sample.wav` (en+fr, 25 s) |
 |---|---|---|
 | palette4 | token-exact | same words; punctuation drift (2 extra commas, dropped quotes) |
-| **palette6** (shipped) | token-exact | same words + quotes; 1 extra comma ("Dinarzade, la nuit suivante,") |
+| **palette6** (0.x asset) | token-exact | same words + quotes; 1 extra comma ("Dinarzade, la nuit suivante,") |
 
-On-device (shipped asset) vs the fp32 HF reference: en fixture and a German
+On-device (0.x asset) vs the fp32 HF reference: en fixture and a German
 clip are exact; the en+fr sample has the one extra comma above; a Spanish clip
 reads "vamos a probar" where HF says "vamos a aprobar" (the audio says
 "probar"); a Japanese clip drops the final "。". CPU and ANE encoders give the
@@ -110,8 +112,8 @@ same output, so these come from palettization, not fp16 placement.
 group size), ~400 MB of the asset. Asset: **2093 MB** (`du -sm`).
 
 **Placement.** The engine specializes the asset per placement kind
-(`VOIXFUL_COMPUTE` encoder, `VOIXFUL_COMPUTE_DECODE` LLM); defaults are **ANE for
-both**, which coalesces to a single specialization:
+(`VOIXFUL_COMPUTE` encoder, `VOIXFUL_COMPUTE_DECODE` LLM); the 0.x defaults were **ANE for
+both** (the v2 asset runs on the GPU), which coalesces to a single specialization:
 
 | | encode 5.5 s | encode 25 s | transcripts |
 |---|---|---|---|

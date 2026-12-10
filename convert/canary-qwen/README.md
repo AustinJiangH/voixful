@@ -45,6 +45,8 @@ uv pip install "pydantic>=2.6,<2.10"
 
 ## Convert
 
+> This section is the original (0.x) palette build. The shipped asset is `canary-qwen-2.5b-v2.aimodel`; see [v2 asset](#v2-asset-convert_v2-canary-qwen-25b-v2aimodel-2026-12-10).
+
 ```sh
 python -m canary_convert.convert --output canary-qwen-palette4.aimodel \
     [--windows 1000,2000,4000] [--quantize none|palette4|palette6] \

@@ -250,8 +250,9 @@ Then run it through the CLI (backend auto-detected from `whisper_decode`):
 voixful transcribe clip.wav --model whisper-base.aimodel
 ```
 
-`--quantize {none,palette4,palette6}` palettizes the encoder (the RAM/latency win;
-see `../README.md`).
+`--quantize {none,palette4,palette6}` palettizes the encoder; that is how the 0.x assets were
+built. The shipped `<id>-v2.aimodel` assets use `--graph v2|v3|v4` with `--dec-quantize int8-b32`
+(see the v2, v3 and v4 sections above and each model's `notes` in `models.json`).
 
 ## License
 

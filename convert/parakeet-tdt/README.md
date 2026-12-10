@@ -36,6 +36,8 @@ uv pip install "pydantic>=2.6,<2.10"     # required for the --quantize path
 
 ## Run
 
+> This section is the original (0.x) palette build. The shipped asset is `<id>-v2.aimodel`; see [v2 assets](#v2-assets-id-v2aimodel).
+
 ```sh
 python -m parakeet_convert.convert --quantize palette4 --output parakeet-tdt-0.6b-v3-palette4.aimodel
 # --quantize: none | int8 | palette4 | palette6
@@ -91,6 +93,8 @@ clips in 9 languages (0.x: 11/39). Size 786 / 845 MB (0.x 342 / 377 MB); peak fo
 ~0.76 / 0.79 GB (0.x 1.21 / 1.23 GB).
 
 ## Status / results
+
+> This section describes the original (0.x) palette build; the v2 numbers are in [v2 assets](#v2-assets-id-v2aimodel).
 
 **Conversion + Swift runtime both work.** The converter produces a 3-function
 `.aimodel` (`encode`/`predict_step`/`join`), and `VoixfulEngine`'s

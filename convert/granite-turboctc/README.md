@@ -36,6 +36,8 @@ uv pip install --python .venv/bin/python --pre -e . coreai-opt
 
 ## Convert
 
+> This section is the original (0.x) palette build. The shipped asset is `granite-speech-5.0-470m-turboctc-v2.aimodel`; see [v2 graph](#v2-graph---graph-v2-turboctc_convertfastpy).
+
 ```sh
 # coreai-opt JIT-compiles its k-means kernel with ninja: keep the venv on PATH
 PATH=$PWD/.venv/bin:$PATH python -m turboctc_convert.convert \
