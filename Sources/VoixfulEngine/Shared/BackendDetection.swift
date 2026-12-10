@@ -13,7 +13,8 @@
 //     ships no `edit_`/`ctc_`/`decode_` functions, so no other rule claims it.
 //   - Qwen3-ASR (SALM): has a `step_qwen3` function (autoregressive Qwen3 decode,
 //     Alibaba/Qwen). Distinct entrypoint name keeps it apart from Canary's `step_asr`.
-//   - Canary-Qwen (SALM): has a `step_asr` function (autoregressive Qwen3 decode).
+//   - Canary-Qwen (SALM): has a `step_asr` function (autoregressive Qwen3 decode),
+//     or, v2 assets, the `decode_cq` loop function.
 //   - Granite (NAR): has `edit_<A>_<U>` single-pass LLM edit functions.
 //   - Granite TurboCTC: has `ctc_<F>` functions (encoder + CTC head + argmax in
 //     one graph; no decoder at all).
@@ -124,8 +125,9 @@ extension ModelBackend {
             return .qwen3
         }
         // Canary-Qwen SALM: AR Qwen3 step functions. Checked first — its
-        // encode_<T> functions are stateless like Parakeet's.
-        if fns.names.contains("step_asr") {
+        // encode_<T> functions are stateless like Parakeet's. v2 assets replace
+        // the steps with one loop function, `decode_cq`.
+        if fns.names.contains("step_asr") || fns.names.contains("decode_cq") {
             return .canary
         }
         // Granite NAR: single-pass LLM edit entrypoints (edit_<A>_<U>).
