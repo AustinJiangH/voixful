@@ -173,6 +173,66 @@ The remaining decode cost is the per-token AR dispatch floor (about 70–80 ms/s
 on the 1.7B). A `step_qwen3_x4`-style unroll (like Cohere's `decode_x4`) is the
 next speed lever and would need matching exporter + engine work.
 
+## v2 graph (`--graph v2`): exact encoder, whole decode in one loop — NOT shipped
+
+```sh
+python -m qwen3_asr_convert.convert --graph v2 --model Qwen/Qwen3-ASR-0.6B \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+```
+
+`qwen3_asr_convert/fast.py`; windows 1200 / 2000 / 3000 mel frames (12 / 20 / 30 s):
+
+- `encode_<W>(mel [1, 128, W] f32, mel_length [1] i32) -> audio_embeds [1, S, hidden] f16`
+- `decode_q3_<W>(audio_embeds, rows [1] i32) -> seq [400] i32, n [1] i32` — prompt splice,
+  one prefill, then the greedy decode as an in-graph `while_loop` (stops at `<|im_end|>` or
+  `<|endoftext|>`, 400 tokens, or the engine's repetition guard). `Qwen3ASREngine` takes this
+  path when `qwen3_asr.json` says `"graph": "v2"` and defaults both functions to the GPU.
+
+**Why the published assets transcribe the FLEURS clips wrong.** Reproduced through the
+`voixful` CLI: the published 0.6B gives a hallucinated sentence for the 10.0 s clip and nothing
+for the 25.7 s clip, the 1.7B nothing (default CPU/ANE placement) or a different hallucination
+(GPU); 2/49 and 1/49 clips text-identical to upstream fp32. The 0.x encoder graph
+(`models.Qwen3ASRAudioEncoderForCoreAI`) departs from upstream three ways, independent of
+precision (fp32 torch, max |Δ| 0.12 against outputs of magnitude 0.11 on the 10 s clip):
+1. sinusoid positions 0..S-1 over the whole window; upstream restarts them at 0 in every
+   100-frame chunk (`positional_embedding[:13]` per chunk);
+2. 104-token block-local attention; upstream's transformers backend ignores `cu_seqlens` under
+   sdpa/eager and attends over all real tokens (only flash-attention / vLLM is block-local);
+3. the clip is padded to 30 s and all 390 audio rows are spliced into the prompt (a 10 s clip
+   brings 20 s of padding rows), the padded mel frames are the log-mel of silence instead of
+   upstream's zeros.
+With all three fixed the static graph matches the real tower to 3e-6 (fp32). The "fp16 flips
+words" of the README above is not an fp16 overflow: in fp16 (MPS) the largest activation is
+~45 and fp16 vs fp32 differs by 1e-3 on outputs of 0.16, for the old graph and the fixed one
+alike (inferred: the wrong encoding left the decoder with thin argmax margins, so any
+numeric change flipped words). The v2 encoder runs in fp16 on the GPU.
+
+Measured (M5 Pro, GPU, warm median of 10 after 2; FLEURS en_us rows 110 / 300; mlx-audio 0.6.10
+in the same session; another app kept the GPU 15–40 % busy during this batch, so absolute
+numbers are a few percent high on both sides):
+
+| model | published (CPU enc / ANE dec) | v2 | MLX 6-bit | MLX 4-bit | parity v2 (published) | size v2 (published) | peak footprint v2 (published) |
+|---|---|---|---|---|---|---|---|
+| 0.6B | wrong text | 163.4 / 320.4 ms | **133.7 / 251.5** | 124.7 / 218.0 | 41/49 (2/49) | 961 MB (533) | 1.35 GB (2.29) |
+| 1.7B | empty text | 333.7 / 620.6 ms | **277.1 / 506.5** | 213.0 / 391.4 | 44/49 (1/49) | 2391 MB (1404) | 1.45 GB (4.49) |
+
+Parity = text-identical to upstream `Qwen3ASRModel.transcribe` (fp32, CPU, language auto) on
+23 English FLEURS clips + `fixtures/sample.wav` + 26 clips in 13 other languages. Eager fp16
+with fp16 weights: 47/49 (0.6B). int4-b32 decoder layers: 16/49 (0.6B, 149 / 287 ms) — rejected.
+Cold load: v2 5–8 s (published 21–27 s). Sizes are 1.8x / 1.7x the published palette assets
+(int8 instead of palette4/6).
+
+Not shipped: slower than MLX. Where a 0.6B step goes (fixed 400-step microbenchmarks,
+4.68 ms/step before the split attention): MLP 1.05 ms (~254 GB/s on its int8 weights), attention
+0.92, q/k/v + o GEMVs with the norms and RoPE ~1.35, lm_head + argmax over 151,936 rows 0.55,
+embedding / cache update / loop bookkeeping 0.77. Applied: attention over [prompt | generated |
+own row] without concatenating caches and only the generated rows loop-carried (25.7 s decode
+352 -> 294 ms), q and k heads normalized and rotated as one block (−0.16 ms/step). Tried
+without gain: an `rms_norm` composite (custom op + `register_torch_lowering`, which does
+convert inside loop bodies). Crashed MPSGraph at load: a loop carrying per-layer caches
+(59 values). Remaining gap ~1 ms per step on 0.6B (MLX's fused rms_norm / rope /
+sdpa_vector / qmv kernels; ours are ~40 small kernels per layer).
+
 ## License
 
 - Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).

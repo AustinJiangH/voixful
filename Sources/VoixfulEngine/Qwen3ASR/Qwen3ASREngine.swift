@@ -158,7 +158,13 @@ public actor Qwen3ASREngine {
         // ~3× faster on ANE and stays correct when fed the CPU-computed embeds.
         // So the default is encode→CPU, decode→ANE (fast + correct); the split
         // coalesces to one instance when both resolve to the same unit.
-        let encKind = Self.encodeComputeKind, decKind = Self.decodeComputeKind
+        // v2 assets are built for the GPU (fp16 int8-b32 graphs, in-graph decode loop):
+        // both functions default to it; the VOIXFUL_COMPUTE[_DECODE] overrides still apply.
+        let env = ProcessInfo.processInfo.environment
+        let encKind = isV2 ? (Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu) : Self.encodeComputeKind
+        let decKind = isV2
+            ? (Self.kind(from: env["VOIXFUL_COMPUTE_DECODE"]) ?? Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu)
+            : Self.decodeComputeKind
         let encModel: AIModel
         let decModel: AIModel
         do {

@@ -126,7 +126,13 @@ public actor Granite5Engine {
         // placement API). Defaults chosen by measurement — see
         // convert/granite-speech-5/README.md. Coalesces to one instance when both
         // resolve to the same unit.
-        let encKind = Self.encodeComputeKind, decKind = Self.decodeComputeKind
+        // v2 assets are built for the GPU (fp16 int8-b32 graphs, in-graph decode loop):
+        // both functions default to it; the VOIXFUL_COMPUTE[_DECODE] overrides still apply.
+        let env = ProcessInfo.processInfo.environment
+        let encKind = isV2 ? (Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu) : Self.encodeComputeKind
+        let decKind = isV2
+            ? (Self.kind(from: env["VOIXFUL_COMPUTE_DECODE"]) ?? Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu)
+            : Self.decodeComputeKind
         let encModel: AIModel
         let decModel: AIModel
         do {

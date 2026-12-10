@@ -182,6 +182,12 @@ def main(argv: list[str] | None = None) -> int:
              "at palette6 (both the 0.6B and 1.7B decoders collapse at 4-bit) and "
              "otherwise follows --quantize")
     parser.add_argument("--check-wav", default=None)
+    parser.add_argument("--graph", choices=["v1", "v2"], default="v1",
+                        help="v2: exact fp16 int8-b32 encode_<W> + decode_q3_<W> (prefill + the whole greedy "
+                             "decode as one in-graph while loop); see fast.py")
+    parser.add_argument("--weights", choices=["int8-b32", "fp16"], default="int8-b32", help="v2 weight format")
+    parser.add_argument("--llm-int4", action="store_true",
+                        help="v2: int4-b32 on the decoder layers' Linears (lm_head stays int8-b32)")
     args = parser.parse_args(argv)
     if args.output is None:
         args.output = f"./{args.model.split('/')[-1].lower()}-{args.quantize}.aimodel"
@@ -190,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     for w in windows:
         assert w % 100 == 0, f"window {w} must be a multiple of 100 mel frames"
 
+    if args.graph == "v2":
+        return convert_v2(args, output_path, windows)
     model, processor = load_model(args.model)
     mods = extract_modules(model, processor)
     del model  # mods hold everything export needs; drop the top-level ref so the
@@ -322,6 +330,85 @@ def main(argv: list[str] | None = None) -> int:
     }, indent=1))
     _dump_token_table(tok, output_path, vocab_size)
     print(f"Wrote {output_path} (quantize={args.quantize}) + qwen3_asr.json + tokens.json")
+    return 0
+
+
+V2_WINDOWS = [1200, 2000, 3000]
+MAX_NEW_TOKENS = 400        # Qwen3ASREngine.maxDecodeTokens
+EOS_IDS = [151643, 151645]  # <|endoftext|>, <|im_end|> (generation_config eos_token_id)
+
+
+def convert_v2(args, output_path: Path, windows: list[int]) -> int:
+    from . import fast
+
+    if output_path.exists():
+        raise SystemExit(f"{output_path} exists — write to a new path (never overwrite in place)")
+    if windows == DEFAULT_WINDOWS:
+        windows = V2_WINDOWS
+    max_new = MAX_NEW_TOKENS
+    model, processor = load_model(args.model)
+    mods = extract_modules(model, processor)
+    tok = mods["tokenizer"]
+    thinker = model.thinker
+    hidden = thinker.model.config.hidden_size
+    vocab_size = mods["text_lm"].lm_head.weight.shape[0]
+    pre_ids, post_ids = mods["pre_ids"], mods["post_ids"]
+    enc = fast.FastQ3Encoder(thinker.audio_tower).eval().half()
+    lm = fast.FastQ3LM(thinker).eval().half()
+    del model, mods
+    gc.collect()
+    if args.weights == "int8-b32":
+        big = fast.FastQ3EncodeForCoreAI(enc, windows[-1]).eval()
+        big = fast.quantize_int8_b32(big, fast.encode_example(big))
+        enc = big.enc
+        import copy
+
+        pristine = copy.deepcopy(lm) if args.llm_int4 else None
+        probe = fast.quantize_int8_b32(fast.Q3StepProbe(lm).eval(), (torch.zeros(1, hidden, dtype=torch.float16),))
+        lm = probe.lm
+        if args.llm_int4:
+            p4 = fast.quantize_int8_b32(fast.Q3StepProbe(pristine).eval(), (torch.zeros(1, hidden, dtype=torch.float16),),
+                                        dtype=torch.int4)
+            for a, b in zip(lm.layers, p4.lm.layers):
+                for name in ("qkv", "o", "gate_up", "down"):
+                    setattr(a, name, getattr(b, name))
+        print("int8-b32 quantized")
+    fast._patch_branch_conversion()
+    converter = coreai_torch.TorchConverter()
+    manifest_windows = []
+    for w in windows:
+        e = fast.FastQ3EncodeForCoreAI(enc, w).eval()
+        fast.add_fn(converter, e, fast.encode_example(e), f"encode_{w}", fast.ENCODE_INPUTS, fast.ENCODE_OUTPUTS)
+        d = fast.FastQ3DecodeForCoreAI(lm, e.S, pre_ids, post_ids, max_new, EOS_IDS).eval()
+        fast.add_fn(converter, d, fast.decode_example(d), f"decode_q3_{w}", fast.DECODE_INPUTS, fast.DECODE_OUTPUTS)
+        manifest_windows.append({"mel_frames": w, "audio_len": e.S, "asr_bucket": d.B, "cache_rows": d.M})
+        print(f"added window {w}: audio rows {e.S}, prompt {d.B}, cache {d.M}")
+    prog = converter.to_coreai()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    prog.save_asset(output_path)
+    (output_path / "qwen3_asr.json").write_text(json.dumps({
+        "format": 1,
+        "graph": "v2",
+        "model_id": args.model,
+        "eos_id": EOS,
+        "eos_ids": EOS_IDS,
+        "asr_text_id": tok.convert_tokens_to_ids("<asr_text>"),
+        "max_seq": max(m["cache_rows"] for m in manifest_windows),
+        "max_new_tokens": MAX_NEW_TOKENS,
+        "embed_n": EMBED_N,
+        "hidden": hidden,
+        "num_layers": thinker.model.config.num_hidden_layers,
+        "kv_heads": thinker.model.config.num_key_value_heads,
+        "head_dim": lm.D,
+        "n_mels": enc.n_mels,
+        "kv_dtype": "float16",
+        "weights": args.weights + ("+llm-int4" if args.llm_int4 else ""),
+        "asr_pre_ids": pre_ids,
+        "asr_post_ids": post_ids,
+        "windows": manifest_windows,
+    }, indent=1))
+    _dump_token_table(tok, output_path, vocab_size)
+    print(f"Wrote {output_path} (v2, {args.weights}) + qwen3_asr.json + tokens.json")
     return 0
 
 
