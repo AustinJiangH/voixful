@@ -16,7 +16,7 @@
 #   cohere-transcribe-03-2026-palette4.aimodel
 #   granite-speech-4.1-2b-nar-palette4.aimodel / granite-speech-4.1-2b-nar-v2.aimodel
 #   granite-speech-5.0-470m-turboctc-palette4.aimodel / granite-speech-5.0-470m-turboctc-v2.aimodel
-#   canary-qwen-2.5b-palette4.aimodel
+#   canary-qwen-2.5b-palette4.aimodel / canary-qwen-2.5b-v2.aimodel
 #   whisper-base-palette4.aimodel / whisper-large-v3-turbo-v2.aimodel / whisper-base-v2.aimodel / whisper-base.en-v2.aimodel
 #   whisper-small-v2.aimodel / whisper-medium-v2.aimodel / whisper-large-v3-v2.aimodel
 #   qwen3-asr-0.6b-palette4.aimodel / qwen3-asr-0.6b-v2.aimodel
@@ -39,6 +39,7 @@ COHERE="cohere-transcribe-03-2026-palette4.aimodel"
 GRANITE="granite-speech-4.1-2b-nar-palette4.aimodel"
 TURBOCTC="granite-speech-5.0-470m-turboctc-palette4.aimodel"
 CANARY="canary-qwen-2.5b-palette4.aimodel"
+CANARY_V2="canary-qwen-2.5b-v2.aimodel"
 WHISPER="whisper-base-palette4.aimodel"
 PARAKEET2_V2="parakeet-tdt-0.6b-v2-v2.aimodel"
 PARAKEET3_V2="parakeet-tdt-0.6b-v3-v2.aimodel"
@@ -97,6 +98,8 @@ run "cohere"             "$COHERE"   "quick brown fox"
 run "granite"            "$GRANITE"  "quick brown fox"
 run "turboctc"           "$TURBOCTC" "quick brown fox"
 run "canary-qwen"        "$CANARY"   "quick brown fox"
+run "canary-qwen (v2 asset)" "$CANARY_V2" "quick brown fox"
+run "canary-qwen bullets (v2 asset)" "$CANARY_V2" "^- " --bullets
 run "whisper"            "$WHISPER"  "quick brown fox"
 run "parakeet v2 (v2 asset)" "$PARAKEET2_V2" "quick brown fox"
 run "parakeet v3 (v2 asset)" "$PARAKEET3_V2" "quick brown fox"

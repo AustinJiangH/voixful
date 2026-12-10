@@ -330,20 +330,20 @@
         "en"
       ],
       "params": "2.5B",
-      "convertedSizeMB": 3679,
+      "convertedSizeMB": 3329,
       "singlePassWindowSeconds": 36,
       "accuracy": 8,
-      "speed": 2,
-      "shortDescription": "Best punctuation + casing. Prefer for files over live dictation.",
+      "speed": 5,
+      "shortDescription": "Best punctuation + casing; optional markdown-bullets pass.",
       "wer": 5.06,
       "license": "CC-BY-4.0",
       "excludeFromDownloads": false,
-      "notes": "convertedSizeMB measured from the decoder-split palette4 variant (canary-qwen-2.5b-palette4-d.aimodel) — the only palette4 asset present on disk.",
+      "notes": "v2 asset (convert/canary-qwen convert_v2 --windows 1040,1600,2080,2640,3200,4000): FastConformer encoder in fp16 with int8 weights (one scale per 32 input channels), a right-sized ASR prompt prefill per window, and the whole greedy decode as ONE in-graph loop function (two nested loops, custom Metal GQA attention, int8 Qwen3-1.7B) shared by the transcription pass and the --bullets formatting pass (a per-layer torch.cond picks the LoRA-merged or pristine q/k/v). Text-identical to upstream NeMo SALM.generate (fp32, CPU) on 22/23 English clips (published palette4 asset: 1/23). Warm pass on GPU, M5 Pro, other apps holding the GPU at 90-98 %: 297-302 ms for a 10 s clip, 481-516 ms for 25.7 s (published palette4: 3565-3670 / 6356-6365 ms); speed 5 is from the 25.7 s pass (on the 0.5 s bucket edge). No MLX port exists. Peak footprint 2.4 GB (palette4: 9-10 GB); cold load 1.6 s cached / 34 s fresh (palette4: 17 / 88 s). convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-canary-qwen-2.5b",
         "revision": "main",
-        "assetName": "canary-qwen-2.5b-palette4.aimodel"
+        "assetName": "canary-qwen-2.5b-v2.aimodel"
       }
     },
     {

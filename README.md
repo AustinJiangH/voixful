@@ -74,7 +74,7 @@ All converted models live at **[huggingface.co/AustinJiangH](https://huggingface
 | **Cohere Transcribe 2 Nano** | 610 MB | 14 languages, auto-detect | 35 s | Multilingual dictation under 1 GB of memory | [🤗 `voixful-cohere-transcribe-2.0-nano`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0-nano) |
 | **Cohere Transcribe 2** | 2.4 GB | 14 languages, auto-detect | 35 s | Best accuracy we ship (WER 4.97) | [🤗 `voixful-cohere-transcribe-2.0`](https://huggingface.co/AustinJiangH/voixful-cohere-transcribe-2.0) |
 | **Cohere Transcribe (03-2026)** | 1.5 GB | 14 languages | 15 s | Superseded by Cohere Transcribe 2 | convert it yourself (gated upstream) |
-| **Canary-Qwen** | 3.7 GB | English | 36 s | Punctuated file transcripts (slow live) | [🤗 `voixful-canary-qwen-2.5b`](https://huggingface.co/AustinJiangH/voixful-canary-qwen-2.5b) |
+| **Canary-Qwen** | 3.3 GB | English | 36 s | Punctuated transcripts, optional markdown bullets | [🤗 `voixful-canary-qwen-2.5b`](https://huggingface.co/AustinJiangH/voixful-canary-qwen-2.5b) |
 | **Qwen3-ASR 0.6B** | 960 MB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-0.6b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-0.6b) |
 | **Qwen3-ASR 1.7B** | 2.4 GB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-1.7b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-1.7b) |
 | **Whisper Base** | 147 MB | 99 languages | 30 s | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
@@ -113,7 +113,7 @@ immediately.
 | **Granite NAR** `ibm-granite/granite-speech-4.1-2b-nar` | 2.2 B | CTC + single-pass LLM editor (no decode loop) | no (re-transcribe partials) | great (~70–130 ms passes, v2 asset) | **en, fr, de, es, pt** | 4.95 (best) |
 | **Granite TurboCTC** `ibm-granite/granite-speech-5.0-470m-turboctc` | 0.47 B | block-attention conformer + CTC (one graph, no decode loop) | no (re-transcribe partials) | great (~10–20 ms passes, v2 asset) | English only (v2 asset cased and punctuated; the palette4 asset is lowercase, no punctuation) | 5.00 |
 | **Cohere Transcribe** `CohereLabs/cohere-transcribe-03-2026` | 2 B | attention encoder-decoder | no (re-transcribe partials) | ok (~0.3 s passes) | **14 languages** | 5.20 |
-| **Canary-Qwen** `nvidia/canary-qwen-2.5b` | 2.5 B | SALM: Conformer + Qwen3-1.7B | no (re-transcribe partials) | sluggish (~3–4 s passes) — prefer for files | English only | 5.06 |
+| **Canary-Qwen** `nvidia/canary-qwen-2.5b` | 2.5 B | SALM: Conformer + Qwen3-1.7B | no (re-transcribe partials) | ~0.3 s (10 s clip) / ~0.5 s (25.7 s) passes | English only | 5.06 |
 | **Whisper** `openai/whisper-base` (…tiny/small/large-v3) | 74 M–1.5 B | attention encoder-decoder (fixed 30 s window) | no (re-transcribe partials) | good (30 s single-pass) | **multilingual** (99 languages) | 7.5² |
 | **Granite Speech 5.0** `ibm-granite/granite-speech-5.0-2b` | 2 B | SALM: block-attention Conformer + Q-Former + Granite-4.0-1B LLM | no (re-transcribe partials) | ok (~1.5 s / 5.5 s clip) — prefer for files | **en, fr, de, es, pt, ja** — punctuated + capitalized, auto language ID | 5.06⁵ |
 | **Qwen3-ASR** `Qwen/Qwen3-ASR-0.6B` / `-1.7B` | 0.6 B / 1.7 B | SALM: audio encoder + Qwen3 decoder | no (re-transcribe partials) | fast (v2 assets: ~0.21 s / ~0.35 s per 25.7 s pass) | **multilingual** (52 languages) | 5.76³ |
@@ -346,6 +346,8 @@ milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
 | Qwen3-ASR 0.6B (int8) | 25.7 s | 255–256 ms | 4-bit 220–222 / 6-bit 243–247 / 8-bit 272–275 ms | 15% slower than 4-bit, 4% slower than 6-bit, 6% faster than 8-bit |
 | Qwen3-ASR 1.7B (int8) | 10.0 s | 297–299 ms | 4-bit 217–218 / 6-bit 275–276 / 8-bit 323–324 ms | 37% slower than 4-bit, 8% slower than 6-bit, 8% faster than 8-bit |
 | Qwen3-ASR 1.7B (int8) | 25.7 s | 519–529 ms | 4-bit 392–396 / 6-bit 494–502 / 8-bit 577–580 ms | 33% slower than 4-bit, 5% slower than 6-bit, 9% faster than 8-bit |
+| Canary-Qwen 2.5B | 10.0 s | **297–302 ms** | no MLX port | (published palette4 asset: 3565–3670 ms) |
+| Canary-Qwen 2.5B | 25.7 s | **481–516 ms** | no MLX port | (published palette4 asset: 6356–6365 ms) |
 
 Accuracy beside the Qwen3-ASR and Nemotron rows (measured 2026-12-10 alternating A B A B, with
 other apps holding the GPU at 63–97 % "Device Utilization" during all batches). Qwen3-ASR parity =
@@ -364,6 +366,13 @@ MLX 4-bit on speed but lose 25 / 18 clips of parity against int8, so they are no
 against mlx-audio 62 / 81 and upstream NeMo fp32 62 / 80; the mlx-audio Nemotron timings are
 `generate(path)` (file read + mel + streaming encode + decode), Voixful's `transcribe(audio:)` from
 samples.
+
+Canary-Qwen 2.5B has no MLX port (no mlx-community or mlx-audio build of the SALM model as of
+2026-12-10; mlx-audio's `canary` is Canary-1B-v2), so its rows compare against the previously
+published palette4 asset, measured alternately (A B A B) with other apps holding the GPU at 90–98 %.
+Parity, text-identical to upstream NeMo `SALM.generate` (fp32, CPU, greedy) on 23 English clips (22
+FLEURS incl. the two timing clips + `fixtures/sample.wav`): v2 **22/23**, palette4 1/23. Peak
+footprint 2.4 GB (palette4 9–10 GB), cold load 1.6 s with a cached specialization (palette4 17 s).
 
 That is about 270x real time for Nano and 130x for the 2B model on the 25.7 s
 clip. MLX side: `CohereLabs/cohere-transcribe-2.0-nano` and
@@ -405,7 +414,7 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 | Granite NAR 2B (v2 asset, 25.7 s clip) | ~0.13 s | encode 77 / edit 58 ms (mel in-graph) | best WER we ship (4.95); NO autoregressive loop — two dispatches per clip; `GRANITE_TRACE=1` |
 | Granite TurboCTC 470M (v2 asset) | ~0.01–0.02 s | one dispatch (mel + encoder + CTC argmax in-graph): 10 ms @10 s, 21 ms @25.7 s | WER 5.00 at Parakeet size; cased + punctuated (palette4 asset: lowercase); `TURBOCTC_TRACE=1` |
 | Granite Speech 5.0 2B (v2 asset, 25.7 s clip) | ~0.63 s | encode 79 / prefill + 50-token decode in ONE loop dispatch (10 s clip: 333 ms total; one loop function per asset since 2026-12-09) | punctuated multilingual SALM; GPU, fp16 int8-b32; 0.82 GB peak footprint (palette4: 1.5 s on 5.5 s, 63 ms/step); `GRANITE5_TRACE=1` |
-| Canary-Qwen 2.5B | ~4 s | encode ~1-2 s / decode ~150 ms/token | best punctuation+casing; decode is state-transfer-bound (235 MB KV round-trip/step) — x4 unrolling + fp16 states are the known fixes; `CANARY_TRACE=1` |
+| Canary-Qwen 2.5B (v2 asset) | ~0.3 / ~0.5 s (10 / 25.7 s) | encode 23–34 ms, prefill 30–49 ms, decode ~8.5 ms/token (one loop dispatch); `--bullets` adds ~0.35–0.45 s | best punctuation+casing; palette4 asset was 3.6 / 6.4 s; `CANARY_TRACE=1` |
 | Qwen3-ASR 0.6B (v2 asset, 25.7 s clip) | ~0.26 s | mel 3 / encode 28 / prefill ~25 + 56 tokens in ONE loop dispatch (~3.7 ms/step; 10 s clip: ~0.13 s) | multilingual; GPU; int8 LLM (parity 41/49 vs MLX 4/6/8-bit 10/23/25; the int4 GPTQ build, 16/49, is not shipped); 1.35 GB peak footprint; `QWEN3_TRACE=1` |
 | Cohere Transcribe 2 Nano | ~0.045 s | v2 asset: mel 1 / encode 9 / 25 tokens × 1.4 ms (10 s clip: 54 ms total, encode 12; 25.7 s: 94 ms, encode 17 — mlx-audio bf16 on the same clips: 59 / 103 ms) | GPU (the "ANE" placement runs the same Metal path); fast encoder (composite ops, int8 weights, 5–35 s windows) + `decoder.aimodel` (8 tokens per dispatch, prompt prefill); 0.82 GB peak footprint; published 0.5.0 asset: 93 / 157 ms; `COHERE2_TRACE=1` |
 | Cohere Transcribe 2 (2B) | ~0.095 s | v2 asset: mel 1 / encode 33 / 25 tokens × 2.5 ms (10 s clip: 121 ms total, encode 46; 25.7 s: 196 ms, encode 74 — mlx-audio bf16: 126 / 229 ms) | as for Nano; 2.75 GB peak footprint (published asset: 1.05 GB, 277 / 474 ms); best WER we ship (4.97) |

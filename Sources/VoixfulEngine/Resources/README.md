@@ -78,7 +78,7 @@ whisper-large-v3 (v2 asset: ~0.41 s on 25.7 s) → 7 ·
 granite-speech-5.0-2b (v2 asset: ~0.61 s on the 25.7 s clip, 0.31 s on 10 s; one in-graph decode loop per pass) → 5 ·
 qwen3-asr-0.6b (v2 asset, int8: ~0.26 s on the 25.7 s clip, one decode loop function) → 7 · qwen3-asr-1.7b (v2 asset, int8: ~0.52 s on 25.7 s) → 5 ·
 cohere-transcribe-2.0-nano (~0.22 s) / cohere-transcribe-2.0 (~0.41 s) → 7 ·
-canary (~4 s) → 2.
+canary-qwen-2.5b (v2 asset: 0.48–0.52 s on the 25.7 s clip under 90–98 % GPU load from other apps, on the 0.5 s edge; one decode loop function for both passes) → 5.
 
 ## Estimated vs. measured
 
