@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
              "at palette6 (both the 0.6B and 1.7B decoders collapse at 4-bit) and "
              "otherwise follows --quantize")
     parser.add_argument("--check-wav", default=None)
-    parser.add_argument("--graph", choices=["v1", "v2", "v3"], default="v1",
+    parser.add_argument("--graph", choices=["v1", "v2", "v3", "v4"], default="v1",
                         help="v2: exact fp16 int8-b32 encode_<W> + decode_q3_<W> (prefill + the whole greedy "
                              "decode as one in-graph while loop); see fast.py")
     parser.add_argument("--weights", choices=["int8-b32", "fp16"], default="int8-b32", help="v2 weight format")
@@ -199,6 +199,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="v3: int4 rounding: round-to-nearest of max/7.5 scales, a per-block scale "
                              "search minimising the squared weight error, or GPTQ error feedback on "
                              "calibration activations (--calib)")
+    parser.add_argument("--llm-block", type=int, default=128,
+                        help="v4: input channels per int8 scale in the decoder Linears (v3: 32)")
+    parser.add_argument("--loop-opts", default="fattn",
+                        help="v4: decode-loop options (fast4.FastQ3Loop4ForCoreAI), comma list")
+    parser.add_argument("--head2", type=int, default=0,
+                        help="v4: certified two-stage lm_head argmax with this many exact candidates (0 = int8 head)")
     parser.add_argument("--hess-cache", default=None,
                         help="v3 --round4 gptq: .pt file to reuse / store the calibration Hessians "
                              "(they depend only on --model and --calib)")
@@ -214,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.graph == "v2":
         return convert_v2(args, output_path, windows)
-    if args.graph == "v3":
+    if args.graph in ("v3", "v4"):
         return convert_v3(args, output_path, windows)
     model, processor = load_model(args.model)
     mods = extract_modules(model, processor)
@@ -483,7 +489,15 @@ def convert_v3(args, output_path: Path, windows: list[int]) -> int:
     enc = big.enc
     pristine = copy.deepcopy(lm) if want4 else None
     ex = (torch.zeros(1, hidden, dtype=torch.float16),)
-    lm = fast.quantize_int8_b32(fast.Q3StepProbe(lm).eval(), ex).lm
+    v4 = args.graph == "v4"
+    if v4:
+        from . import fast4
+        assert not want4, "v4: int8 only"
+        if args.head2:
+            fast4.use_nibble_head(lm, args.head2)
+        lm = fast4.quantize_lm(lm, ex, block=args.llm_block)
+    else:
+        lm = fast.quantize_int8_b32(fast.Q3StepProbe(lm).eval(), ex).lm
     if want4:
         fp = copy.deepcopy(pristine)
         p4 = fast.quantize_int8_b32(fast.Q3StepProbe(pristine).eval(), ex, dtype=torch.int4).lm
@@ -523,7 +537,10 @@ def convert_v3(args, output_path: Path, windows: list[int]) -> int:
         del fp
     print(f"quantized: int4 {groups} layers {lo}:{hi} head4={args.head4} round={args.round4}")
     fast._patch_branch_conversion()
-    fast._patch_subbyte_in_loops()
+    if v4:
+        fast4._patch_subbyte_2_4()
+    else:
+        fast._patch_subbyte_in_loops()
     converter = coreai_torch.TorchConverter()
     S_W = {w: fast.FastQ3EncodeForCoreAI(enc, w).S for w in windows}
     bmax = len(pre_ids) + S_W[windows[-1]] + len(post_ids)
@@ -536,7 +553,11 @@ def convert_v3(args, output_path: Path, windows: list[int]) -> int:
                     fast3.PREFILL_OUTPUTS)
         manifest_windows.append({"mel_frames": w, "audio_len": e.S, "asr_bucket": p.B, "cache_rows": bmax + MAX_NEW_TOKENS})
         print(f"added window {w}: audio rows {e.S}, prompt {p.B} (padded to {bmax})")
-    loop = fast3.FastQ3Loop2ForCoreAI(lm, bmax, MAX_NEW_TOKENS, EOS_IDS, blk=args.block_rows).eval()
+    if v4:
+        opts = set(filter(None, args.loop_opts.split(",")))
+        loop = fast4.FastQ3Loop4ForCoreAI(lm, bmax, MAX_NEW_TOKENS, EOS_IDS, blk=args.block_rows, opts=opts).eval()
+    else:
+        loop = fast3.FastQ3Loop2ForCoreAI(lm, bmax, MAX_NEW_TOKENS, EOS_IDS, blk=args.block_rows).eval()
     fast.add_fn(converter, loop, fast3.loop_example(loop), "decode_q3", fast3.LOOP_INPUTS, fast3.LOOP_OUTPUTS)
     converter.register_custom_kernels(list(fast3.KERNELS.values()))
     prog = converter.to_coreai()
@@ -544,9 +565,13 @@ def convert_v3(args, output_path: Path, windows: list[int]) -> int:
     prog.save_asset(output_path)
     weights = "int8-b32" + (f"+int4-b32[{','.join(groups)}@{lo}:{hi}]" if groups else "") + \
         ("+head-int4" if args.head4 else "") + (f"+{args.round4}" if want4 else "")
+    if v4:
+        weights = f"encoder int8-b32, decoder int8-b{args.llm_block}" + \
+            (f", head int8 as int4 hi/lo nibbles (two-stage argmax, K={args.head2})" if args.head2 else "")
     (output_path / "qwen3_asr.json").write_text(json.dumps({
         "format": 1,
-        "graph": "v3",
+        "graph": args.graph,
+        "loop_opts": args.loop_opts if v4 else "",
         "model_id": args.model,
         "eos_id": EOS,
         "eos_ids": EOS_IDS,
@@ -567,7 +592,7 @@ def convert_v3(args, output_path: Path, windows: list[int]) -> int:
         "windows": manifest_windows,
     }, indent=1))
     _dump_token_table(tok, output_path, vocab_size)
-    print(f"Wrote {output_path} (v3, {weights}) + qwen3_asr.json + tokens.json")
+    print(f"Wrote {output_path} ({args.graph}, {weights}) + qwen3_asr.json + tokens.json")
     return 0
 
 

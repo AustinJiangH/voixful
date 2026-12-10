@@ -128,8 +128,8 @@ public actor Qwen3ASREngine {
         }
         self.eosId = Int32(eos)
         let graph = m["graph"] as? String
-        self.isV3 = graph == "v3"
-        self.isV2 = graph == "v2" || graph == "v3"
+        self.isV3 = graph == "v3" || graph == "v4"
+        self.isV2 = graph == "v2" || graph == "v3" || graph == "v4"
         self.eosIds = Set(((m["eos_ids"] as? [Int]) ?? [eos]).map(Int32.init))
         self.asrTextId = (m["asr_text_id"] as? Int).map(Int32.init)
         self.maxSeq = maxSeq
@@ -481,6 +481,7 @@ public actor Qwen3ASREngine {
             guard let first = p.remove("first")?.ndArray, let plen = p.remove("plen")?.ndArray,
                   let kv = p.remove("kv")?.ndArray else { throw ASRError.missingOutput("first/plen/kv") }
             try Task.checkCancellation()
+            lastPrefillMs = (CFAbsoluteTimeGetCurrent() - tEnc) * 1000
             let loop = try await fn(Self.v3LoopName)
             out = try await loop.run(inputs: ["first": first, "plen": plen, "kv": kv],
                                      states: InferenceFunction.MutableViews())
@@ -500,9 +501,9 @@ public actor Qwen3ASREngine {
         let text = detokenizer.decode(body)
         if Self.trace {
             let line = String(
-                format: "[qwen3/timing] v2 audio=%.1fs window=%d rows=%d | mel=%.0fms encode=%.0fms decode=%.0fms (%d tok)\n",
+                format: "[qwen3/timing] v2 audio=%.1fs window=%d rows=%d | mel=%.0fms encode=%.0fms decode=%.0fms (prefill %.1fms, %d tok)\n",
                 Double(audio.count) / 16_000, W, rows, (tMel - t0) * 1000, (tEnc - tMel) * 1000,
-                (tASR - tEnc) * 1000, ids.count)
+                (tASR - tEnc) * 1000, isV3 ? lastPrefillMs : 0, ids.count)
             FileHandle.standardError.write(Data(line.utf8))
         }
         return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines), segments: [], language: nil)
