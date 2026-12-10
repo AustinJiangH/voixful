@@ -70,7 +70,9 @@ public actor NemotronStreamingEngine {
     /// path halves its encoder invocations (each encode call re-streams the
     /// full 0.6B encoder weights — fewer, bigger chunks win on bandwidth).
     private let preprocess256: PreprocessSession?
-    private let encoder: EncoderSession
+    private let encoder: EncoderSession?
+    /// v2 assets (NeMo chunk contract, see NemotronV2.swift); nil for legacy assets.
+    private let v2: NemotronV2Runtime?
     /// The multi-function model handle, retained so the batch path can lazily
     /// open the canonical 128-frame window when the streaming window differs.
     private let model: AIModel
@@ -252,15 +254,24 @@ public actor NemotronStreamingEngine {
         // needed mel chunk is totalFrames*8. Choose the smallest exported
         // window that fits; single-window assets fall back to the canonical
         // 128-frame `encode` (the historic 1.28 s cadence).
-        let names = (try? ModelBackend.assetFunctions(modelURL: modelURL).names) ?? ["encode"]
-        var windows = encodeWindowNames(names)
-        windows.append((frames: 128, name: "encode"))
-        windows.sort { $0.frames < $1.frames }
-        let wantMelFrames = chunkSize.totalFrames * 8
-        let picked = windows.first { $0.frames >= wantMelFrames } ?? (frames: 128, name: "encode")
-        self.encoderFramesPerChunk = picked.frames
-        self.encoder = try await EncoderSession(
-            model: model, functionName: picked.name, config: config, langId: langId)
+        if config.isV2 {
+            let rt = try NemotronV2Runtime(model: model, modelURL: modelURL, config: config,
+                                           chunkSize: chunkSize, langId: langId)
+            self.v2 = rt
+            self.encoderFramesPerChunk = rt.streamWindow.melFrames
+            self.encoder = nil
+        } else {
+            let names = (try? ModelBackend.assetFunctions(modelURL: modelURL).names) ?? ["encode"]
+            var windows = encodeWindowNames(names)
+            windows.append((frames: 128, name: "encode"))
+            windows.sort { $0.frames < $1.frames }
+            let wantMelFrames = chunkSize.totalFrames * 8
+            let picked = windows.first { $0.frames >= wantMelFrames } ?? (frames: 128, name: "encode")
+            self.encoderFramesPerChunk = picked.frames
+            self.encoder = try await EncoderSession(
+                model: model, functionName: picked.name, config: config, langId: langId)
+            self.v2 = nil
+        }
         self.model = model
 
         // VOIXFUL_COMPUTE_DECODE: place the tiny predict/join functions on a
@@ -358,7 +369,8 @@ public actor NemotronStreamingEngine {
         // Reset all four stateful components together. Order doesn't matter
         // (they don't observe each other's state during reset), but doing
         // them in this fixed order makes the call site easy to audit.
-        await encoder.reset()
+        await encoder?.reset()
+        if let v2 { v2.resetHost(); await v2.encoder.reset() }
         await prediction.reset()
         await decoder.reset()
         await melExtractor.reset()
@@ -428,6 +440,7 @@ public actor NemotronStreamingEngine {
     }
 
     private func feedLocked(_ samples: [Float]) async throws -> [PartialHypothesis] {
+        if let v2 { return try await feedV2(samples, v2) }
         // Append the new audio to our buffer. The mel extractor manages its
         // own hop-overlap carryover, so we'll drain `audioBuffer` to it as
         // a single contiguous block per feed call.
@@ -500,7 +513,7 @@ public actor NemotronStreamingEngine {
             var melLength = NDArray(shape: [1], scalarType: .int32)
             melLength.setInt32(at: 0, to: Int32(framesPerChunk))
             let encStart = Date()
-            let encOut = try await encoder.forward(mel: chunkMel, melLength: melLength)
+            let encOut = try await encoder!.forward(mel: chunkMel, melLength: melLength)
             lastPerf.encodeMs += Date().timeIntervalSince(encStart) * 1000
 
             // Drive the greedy decoder over the encoder output's time axis.
@@ -609,12 +622,21 @@ public actor NemotronStreamingEngine {
         FileHandle.standardError.write(Data(line.utf8))
     }
 
-    public func transcribe(audio: [Float], warmup: Bool = true) async throws -> Transcript {
-        try await gate.withLock { try await transcribeLocked(audio: audio, warmup: warmup) }
+    /// Batch transcription. `chunkSize` (v2 assets): nil = the most accurate
+    /// (1120 ms) tier with large multi-chunk windows; a smaller size streams the
+    /// clip through that tier's chunks (what live dictation would produce).
+    /// Legacy assets ignore it.
+    public func transcribe(audio: [Float], warmup: Bool = true,
+                           chunkSize: ChunkSize? = nil) async throws -> Transcript {
+        try await gate.withLock {
+            try await transcribeLocked(audio: audio, warmup: warmup, chunkSize: chunkSize)
+        }
     }
 
-    private func transcribeLocked(audio: [Float], warmup: Bool) async throws -> Transcript {
+    private func transcribeLocked(audio: [Float], warmup: Bool,
+                                  chunkSize: ChunkSize? = nil) async throws -> Transcript {
         await startLocked()
+        if let v2 { return try await transcribeV2(audio, v2, chunkSize: chunkSize) }
         var perf = PerfCounters()
         perf.audioMs = Double(audio.count) / 16.0  // ms (16 kHz)
 
@@ -639,7 +661,7 @@ public actor NemotronStreamingEngine {
         let inputSamples = pre.audioSamples
         let encoder: EncoderSession
         if framesPerChunk == encoderFramesPerChunk {
-            encoder = self.encoder
+            encoder = self.encoder!
         } else {
             if batchEncoder == nil || batchEncoderName != encoderName {
                 batchEncoder = try await EncoderSession(
@@ -794,6 +816,7 @@ public actor NemotronStreamingEngine {
     }
 
     private func finishLocked() async throws -> Transcript {
+        if let v2 { return try await finishV2(v2) }
         // If we have any leftover mel frames (< framesPerChunk), pad them
         // with zeros to a full chunk and run the encoder one last time.
         //
@@ -833,7 +856,7 @@ public actor NemotronStreamingEngine {
             var melLength = NDArray(shape: [1], scalarType: .int32)
             melLength.setInt32(at: 0, to: Int32(framesPerChunk))
             let encStart = Date()
-            let encOut = try await encoder.forward(mel: chunkMel, melLength: melLength)
+            let encOut = try await encoder!.forward(mel: chunkMel, melLength: melLength)
             lastPerf.encodeMs += Date().timeIntervalSince(encStart) * 1000
             let decStart = Date()
             let newTokens = try await decoder.decode(encoderOutput: encOut)
@@ -945,5 +968,83 @@ public actor NemotronStreamingEngine {
         }
 
         return chunkMel
+    }
+}
+
+
+// MARK: - v2 assets (NeMo chunk contract; see NemotronV2.swift)
+
+extension NemotronStreamingEngine {
+    private func runV2Chunk(_ v2: NemotronV2Runtime, window: NemotronAssetConfig.EncodeWindow,
+                            final: Bool) async throws -> [Int32]? {
+        let chunk: NemotronChunker.Chunk
+        var name = window.name
+        if v2.chunker.atStart, let first = v2.firstWindow(rightContext: window.rightContext) {
+            guard let c = v2.chunker.nextFirst(melFrames: first.melFrames, final: final) else { return nil }
+            chunk = c
+            name = first.name
+        } else {
+            guard let c = v2.chunker.next(melFrames: window.melFrames, shift: window.shift, final: final)
+            else { return nil }
+            chunk = c
+        }
+        guard chunk.validOut > 0 else { return [] }
+        let (mel, len) = NemotronV2Runtime.ndarray(chunk, nMels: Self.nMels)
+        let t0 = Date()
+        let enc = try await v2.encoder.forward(name, mel: mel, melLength: len)
+        lastPerf.encodeMs += Date().timeIntervalSince(t0) * 1000
+        let t1 = Date()
+        let toks = try await decoder.decode(encoderOutput: enc, validFrames: chunk.validOut)
+        lastPerf.decodeMs += Date().timeIntervalSince(t1) * 1000
+        lastPerf.chunkCount += 1
+        allEmittedTokens.append(contentsOf: toks)
+        return toks
+    }
+
+    private func feedV2(_ samples: [Float], _ v2: NemotronV2Runtime) async throws -> [PartialHypothesis] {
+        lastPerf.audioMs += Double(samples.count) / 16.0
+        let t0 = Date()
+        v2.chunker.append(v2.mel.push(samples))
+        lastPerf.preprocessMs += Date().timeIntervalSince(t0) * 1000
+        var partials: [PartialHypothesis] = []
+        while let newTokens = try await runV2Chunk(v2, window: v2.streamWindow, final: false) {
+            let text = await tokenizer.decode(tokens: allEmittedTokens, stripLangTags: true)
+            partials.append(PartialHypothesis(
+                text: text,
+                stableUntilToken: allEmittedTokens.count - newTokens.count,
+                timestamp: CFAbsoluteTimeGetCurrent() - sessionStartTime))
+        }
+        return partials
+    }
+
+    private func finishV2(_ v2: NemotronV2Runtime) async throws -> Transcript {
+        v2.chunker.append(v2.mel.finish())
+        while try await runV2Chunk(v2, window: v2.streamWindow, final: true) != nil {}
+        let text = await tokenizer.decode(tokens: allEmittedTokens, stripLangTags: true)
+        printPerfTrace(path: "stream")
+        let segment = Transcript.Segment(text: text, startTime: 0,
+                                         endTime: Double(v2.mel.framesOut) / 100.0)
+        return Transcript(text: text, segments: [segment], language: await transcriptLanguage())
+    }
+
+    private func transcribeV2(_ audio: [Float], _ v2: NemotronV2Runtime,
+                              chunkSize: ChunkSize?) async throws -> Transcript {
+        var perf = PerfCounters()
+        perf.audioMs = Double(audio.count) / 16.0
+        let t0 = Date()
+        v2.chunker.append(v2.mel.extractAll(audio))
+        perf.preprocessMs = Date().timeIntervalSince(t0) * 1000
+        lastPerf = perf
+        let windows = v2.batchWindows(chunkSize: chunkSize)
+        while v2.chunker.pendingFrames > 0 {
+            try Task.checkCancellation()
+            let rem = v2.chunker.pendingFrames
+            let w = windows.first { $0.shift >= rem } ?? windows.last!
+            _ = try await runV2Chunk(v2, window: w, final: true)
+        }
+        let text = await tokenizer.decode(tokens: allEmittedTokens, stripLangTags: true)
+        printPerfTrace(path: "batch")
+        let segment = Transcript.Segment(text: text, startTime: 0, endTime: Double(audio.count) / 16000.0)
+        return Transcript(text: text, segments: [segment], language: await transcriptLanguage())
     }
 }

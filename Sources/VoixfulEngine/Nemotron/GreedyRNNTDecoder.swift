@@ -128,6 +128,12 @@ public actor GreedyRNNTDecoder {
     /// - Returns: New tokens emitted during this call, in emit order. Empty
     ///   array if the joiner only emitted blanks for every t in this chunk.
     public func decode(encoderOutput: NDArray) async throws -> [Int32] {
+        try await decode(encoderOutput: encoderOutput, validFrames: nil)
+    }
+
+    /// Same as `decode(encoderOutput:)`, decoding only the first `validFrames`
+    /// time steps (a zero-padded final chunk's padding frames are skipped).
+    public func decode(encoderOutput: NDArray, validFrames: Int?) async throws -> [Int32] {
         // Snapshot the accumulator length BEFORE we start emitting so we can
         // slice out just this call's contribution at the end. Keeping the
         // accumulator-wide state across calls is the streaming-mode invariant
@@ -136,23 +142,15 @@ public actor GreedyRNNTDecoder {
 
         // Resolves the Phase-E VERIFY: NDArray exposes `shape: [Int]` directly.
         // Encoder output is `[1, T, d_model]`, so the time axis is `shape[1]`.
-        let timeSteps = encoderOutput.shape[1]
+        let timeSteps = min(encoderOutput.shape[1], validFrames ?? encoderOutput.shape[1])
         let dModel = encoderOutput.shape[2]
 
         // CPU fast path: no NDArray scratch, no per-step Core AI dispatches.
         if let cpu {
             var newTokens: [Int32] = []
             encoderOutput.view(as: Float.self).withUnsafePointer { src, _, strides in
-                for t in 0..<timeSteps {
-                    var symbolsThisStep = 0
-                    while symbolsThisStep < Self.maxSymbolsPerStep {
-                        let (token, _) = cpu.join(encRaw: src.advanced(by: t * strides[1]))
-                        if token == blank { break }
-                        newTokens.append(token)
-                        cpu.step(token: token)
-                        symbolsThisStep += 1
-                    }
-                }
+                newTokens = cpu.greedyDecode(encRaw: src, frameStride: strides[1], frames: timeSteps,
+                                             maxSymbols: Self.maxSymbolsPerStep)
             }
             emittedTokens.append(contentsOf: newTokens)
             return newTokens

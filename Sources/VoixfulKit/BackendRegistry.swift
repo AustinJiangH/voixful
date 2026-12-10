@@ -40,10 +40,14 @@ public struct BatchContext: Sendable {
     /// Ask for per-word `audioTimeRange` runs where the backend can time words
     /// (cohere2 with an asset that has the alignment heads). Costs a head pass.
     public let wordTimestamps: Bool
+    /// Nemotron: a chunk size the caller asked for explicitly. Batch passes over
+    /// a v2 asset then run that tier; nil = the most accurate (1120 ms) tier.
+    public let explicitChunkSizeMS: Int?
 
     public init(modelURL: URL, piecesURL: URL, locale: Locale,
                 fns: ModelBackend.AssetFunctions, chunkSizeMS: Int, bullets: Bool,
-                wordTimestamps: Bool = false) {
+                wordTimestamps: Bool = false, explicitChunkSizeMS: Int? = nil) {
+        self.explicitChunkSizeMS = explicitChunkSizeMS
         self.modelURL = modelURL
         self.piecesURL = piecesURL
         self.locale = locale
@@ -111,11 +115,15 @@ public enum BackendRegistry {
         case .nemotron:
             return BackendEntry(
                 makeBatch: { ctx in
-                    // Batch needs the baked `preprocess_audio`; without it, stream.
-                    try NemotronStreamingTranscriber(
+                    // Batch needs the baked `preprocess_audio` (legacy) or a v2
+                    // asset (NeMo mel sidecar + multi-chunk windows); else stream.
+                    let batch = ctx.fns.names.contains("preprocess_audio")
+                        || ((try? NemotronAssetConfig.load(modelURL: ctx.modelURL))?.isV2 ?? false)
+                    return try NemotronStreamingTranscriber(
                         modelURL: ctx.modelURL, locale: ctx.locale, chunkSizeMS: ctx.chunkSizeMS,
-                        mode: ctx.fns.names.contains("preprocess_audio") ? .batch : .streaming,
-                        reportingOptions: [], attributeOptions: [.audioTimeRange])
+                        mode: batch ? .batch : .streaming,
+                        reportingOptions: [], attributeOptions: [.audioTimeRange],
+                        batchChunkSizeMS: ctx.explicitChunkSizeMS)
                 },
                 makeLive: { ctx in
                     try NemotronStreamingTranscriber(

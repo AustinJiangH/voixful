@@ -7,7 +7,7 @@ Same format as parakeet-tdt's dump_transducer (format 1), plus:
     CPU decoder projects raw encoder steps itself (a 640x1024 sgemv/frame).
   - `durations: []` — plain RNN-T (no TDT duration head).
 
-Writes `<asset>.transducer.json/.bin` SIBLING to the asset.
+Writes `<asset>.transducer.json/.bin` SIBLING to the asset (`--inside`: inside it).
 
 Usage:
   python -m nemotron_convert.dump_transducer --asset /path/to/model.aimodel
@@ -26,6 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nemotron-dump-transducer")
     parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
     parser.add_argument("--asset", required=True)
+    parser.add_argument("--inside", action="store_true",
+                        help="write transducer.json/.bin INSIDE the asset (v2 assets) instead of beside it")
     args = parser.parse_args(argv)
 
     import nemo.collections.asr as nemo_asr
@@ -50,8 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     asset = Path(args.asset)
-    bin_path = asset.with_name(asset.name + ".transducer.bin")
-    json_path = asset.with_name(asset.name + ".transducer.json")
+    if args.inside:
+        bin_path, json_path = asset / "transducer.bin", asset / "transducer.json"
+    else:
+        bin_path = asset.with_name(asset.name + ".transducer.bin")
+        json_path = asset.with_name(asset.name + ".transducer.json")
 
     manifest: dict = {
         "format": 1,

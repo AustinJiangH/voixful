@@ -78,7 +78,7 @@ extension ModelBackend {
     /// summary (metadata only — no specialization).
     public struct AssetFunctions: Sendable {
         public let names: Set<String>
-        /// Whether `encode` carries cache states (streaming, cache-aware).
+        /// Whether `encode` / an `encode_<W>` carries cache states (streaming, cache-aware).
         public let encodeHasStates: Bool
     }
 
@@ -88,9 +88,11 @@ extension ModelBackend {
             throw ASRError.modelLoadFailed("no asset summary for \(modelURL.path)")
         }
         let names = Set(summary.functions.map { $0.name })
-        let encodeHasStates = summary.functions
-            .first(where: { $0.name == "encode" })
-            .map { !$0.states.isEmpty } ?? false
+        // `encode` (legacy) or any `encode_<W>` (v2 Nemotron assets have no plain
+        // `encode`) carrying states = the cache-aware streaming encoder.
+        let encodeHasStates = summary.functions.contains {
+            ($0.name == "encode" || $0.name.hasPrefix("encode_")) && !$0.states.isEmpty
+        }
         return AssetFunctions(names: names, encodeHasStates: encodeHasStates)
     }
 
