@@ -48,6 +48,9 @@ public struct ModelEntry: Codable, Sendable, Equatable, Identifiable {
     public let architecture: String?
     /// Upstream checkpoint the weights derive from (attribution).
     public let upstreamRepo: String?
+    /// Day the upstream model was first published (`YYYY-MM-DD`, the creation
+    /// date of `upstreamRepo` on Hugging Face). Not the date of our conversion.
+    public let releaseDate: String?
     /// Native streaming (words appear while you speak) vs. re-transcribe partials.
     public let streaming: Bool
     /// Supported languages as BCP-47 codes.
@@ -91,8 +94,16 @@ public struct ModelEntry: Codable, Sendable, Equatable, Identifiable {
         public let assetName: String
     }
 
+    /// `releaseDate` as a `Date` (midnight UTC), or nil when absent/malformed.
+    public var releaseDateValue: Date? {
+        guard let releaseDate else { return nil }
+        var style = Date.ISO8601FormatStyle(timeZone: .gmt)
+        style = style.year().month().day()
+        return try? style.parse(releaseDate)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, displayName, backend, architecture, upstreamRepo, streaming,
+        case id, displayName, backend, architecture, upstreamRepo, releaseDate, streaming,
              languages, params, convertedSizeMB, singlePassWindowSeconds,
              accuracy, speed, shortDescription, wer, license,
              excludeFromDownloads, isDefaultDownload, notes, download
@@ -105,6 +116,7 @@ public struct ModelEntry: Codable, Sendable, Equatable, Identifiable {
         backend = try c.decode(String.self, forKey: .backend)
         architecture = try c.decodeIfPresent(String.self, forKey: .architecture)
         upstreamRepo = try c.decodeIfPresent(String.self, forKey: .upstreamRepo)
+        releaseDate = try c.decodeIfPresent(String.self, forKey: .releaseDate)
         streaming = try c.decode(Bool.self, forKey: .streaming)
         languages = try c.decode([String].self, forKey: .languages)
         params = try c.decode(String.self, forKey: .params)

@@ -67,6 +67,7 @@
       "backend": "nemotron",
       "architecture": "cache-aware streaming RNN-T",
       "upstreamRepo": "nvidia/nemotron-speech-streaming-en-0.6b",
+      "releaseDate": "2025-12-17",
       "streaming": true,
       "languages": [
         "en"
@@ -94,6 +95,7 @@
       "backend": "nemotron",
       "architecture": "cache-aware streaming RNN-T + language-ID prompt",
       "upstreamRepo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "releaseDate": "2026-05-15",
       "streaming": true,
       "languages": [
         "en",
@@ -148,6 +150,7 @@
       "backend": "parakeet",
       "architecture": "full-context TDT",
       "upstreamRepo": "nvidia/parakeet-tdt-0.6b-v2",
+      "releaseDate": "2025-04-15",
       "streaming": false,
       "languages": [
         "en"
@@ -174,6 +177,7 @@
       "backend": "parakeet",
       "architecture": "full-context TDT",
       "upstreamRepo": "nvidia/parakeet-tdt-0.6b-v3",
+      "releaseDate": "2025-08-04",
       "streaming": false,
       "languages": [
         "en",
@@ -224,6 +228,7 @@
       "backend": "granite",
       "architecture": "CTC + single-pass LLM editor (no decode loop)",
       "upstreamRepo": "ibm-granite/granite-speech-4.1-2b-nar",
+      "releaseDate": "2026-03-10",
       "streaming": false,
       "languages": [
         "en",
@@ -254,6 +259,7 @@
       "backend": "turboctc",
       "architecture": "block-attention conformer + CTC (one graph, no decode loop)",
       "upstreamRepo": "ibm-granite/granite-speech-5.0-470m-turboctc",
+      "releaseDate": "2026-08-04",
       "streaming": false,
       "languages": [
         "en"
@@ -280,6 +286,7 @@
       "backend": "cohere",
       "architecture": "attention encoder-decoder (AED)",
       "upstreamRepo": "CohereLabs/cohere-transcribe-03-2026",
+      "releaseDate": "2026-03-24",
       "streaming": false,
       "languages": [
         "en",
@@ -320,6 +327,7 @@
       "backend": "canary",
       "architecture": "SALM: Conformer + Qwen3-1.7B",
       "upstreamRepo": "nvidia/canary-qwen-2.5b",
+      "releaseDate": "2025-06-26",
       "streaming": false,
       "languages": [
         "en"
@@ -347,6 +355,7 @@
       "backend": "whisper",
       "architecture": "attention encoder-decoder (fixed 30 s window)",
       "upstreamRepo": "openai/whisper-base",
+      "releaseDate": "2022-09-26",
       "streaming": false,
       "languages": [
         "en",
@@ -472,6 +481,7 @@
       "backend": "whisper",
       "architecture": "attention encoder-decoder (fixed 30 s window)",
       "upstreamRepo": "openai/whisper-base.en",
+      "releaseDate": "2022-09-26",
       "streaming": false,
       "languages": [
         "en"
@@ -499,6 +509,7 @@
       "backend": "whisper",
       "architecture": "attention encoder-decoder (fixed 30 s window)",
       "upstreamRepo": "openai/whisper-small",
+      "releaseDate": "2022-09-26",
       "streaming": false,
       "languages": [
         "en",
@@ -624,6 +635,7 @@
       "backend": "whisper",
       "architecture": "attention encoder-decoder (fixed 30 s window)",
       "upstreamRepo": "openai/whisper-large-v3-turbo",
+      "releaseDate": "2024-10-01",
       "streaming": false,
       "languages": [
         "en",
@@ -749,6 +761,7 @@
       "backend": "whisper",
       "architecture": "attention encoder-decoder (fixed 30 s window)",
       "upstreamRepo": "openai/whisper-medium",
+      "releaseDate": "2022-09-26",
       "streaming": false,
       "languages": [
         "en",
@@ -874,6 +887,7 @@
       "backend": "whisper",
       "architecture": "attention encoder-decoder (fixed 30 s window)",
       "upstreamRepo": "openai/whisper-large-v3",
+      "releaseDate": "2023-11-07",
       "streaming": false,
       "languages": [
         "en",
@@ -999,6 +1013,7 @@
       "backend": "qwen3",
       "architecture": "SALM: audio encoder + Qwen3 decoder",
       "upstreamRepo": "Qwen/Qwen3-ASR-0.6B",
+      "releaseDate": "2026-01-28",
       "streaming": false,
       "languages": [
         "en",
@@ -1043,6 +1058,7 @@
       "backend": "qwen3",
       "architecture": "SALM: audio encoder + Qwen3 decoder",
       "upstreamRepo": "Qwen/Qwen3-ASR-1.7B",
+      "releaseDate": "2026-01-28",
       "streaming": false,
       "languages": [
         "en",
@@ -1087,6 +1103,7 @@
       "backend": "granite5",
       "architecture": "SALM: block-attention Conformer + Q-Former + Granite-4.0-1B LLM",
       "upstreamRepo": "ibm-granite/granite-speech-5.0-2b",
+      "releaseDate": "2026-10-07",
       "streaming": false,
       "languages": [
         "en",
@@ -1119,6 +1136,7 @@
       "backend": "cohere2",
       "architecture": "attention encoder-decoder (FastConformer + GQA Transformer decoder)",
       "upstreamRepo": "CohereLabs/cohere-transcribe-2.0-nano",
+      "releaseDate": "2026-12-04",
       "streaming": false,
       "languages": [
         "en",
@@ -1159,6 +1177,7 @@
       "backend": "cohere2",
       "architecture": "attention encoder-decoder (FastConformer + GQA Transformer decoder)",
       "upstreamRepo": "CohereLabs/cohere-transcribe-2.0",
+      "releaseDate": "2026-12-04",
       "streaming": false,
       "languages": [
         "en",

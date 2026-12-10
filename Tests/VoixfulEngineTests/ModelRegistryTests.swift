@@ -198,6 +198,18 @@ final class ModelRegistryTests: XCTestCase {
         }
     }
 
+    /// Every model carries its upstream release day as a valid `YYYY-MM-DD`
+    /// that is not in the future.
+    func testReleaseDatesValid() throws {
+        let registry = try ModelRegistry.load()
+        for model in registry.models {
+            let raw = try XCTUnwrap(model.releaseDate, "\(model.id): missing releaseDate")
+            XCTAssertEqual(raw.count, 10, "\(model.id): releaseDate must be YYYY-MM-DD")
+            let date = try XCTUnwrap(model.releaseDateValue, "\(model.id): unparseable releaseDate '\(raw)'")
+            XCTAssertLessThan(date, Date(), "\(model.id): releaseDate is in the future")
+        }
+    }
+
     /// A default download is always resolvable.
     func testDefaultDownloadResolves() throws {
         let registry = try ModelRegistry.load()
