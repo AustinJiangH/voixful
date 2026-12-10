@@ -19,7 +19,7 @@
 #   whisper-base-palette4.aimodel / whisper-large-v3-turbo-v2.aimodel / whisper-base-v2.aimodel / whisper-base.en-v2.aimodel
 #   qwen3-asr-0.6b-palette4.aimodel
 #   qwen3-asr-1.7b-palette4.aimodel
-#   granite-speech-5.0-2b-palette4.aimodel
+#   granite-speech-5.0-2b-palette4.aimodel / granite-speech-5.0-2b-v2.aimodel
 #   cohere-transcribe-2.0-nano-v2.aimodel / cohere-transcribe-2.0-v2.aimodel
 #     (Cohere Transcribe 2 ships palette8 — chosen by measurement)
 #
@@ -48,6 +48,7 @@ WHISPER_BASE_EN_V2="whisper-base.en-v2.aimodel"
 QWEN3_06="qwen3-asr-0.6b-palette4.aimodel"
 QWEN3_17="qwen3-asr-1.7b-palette4.aimodel"
 GRANITE5="granite-speech-5.0-2b-palette4.aimodel"
+GRANITE5_V2="granite-speech-5.0-2b-v2.aimodel"
 COHERE2_NANO="cohere-transcribe-2.0-nano-v2.aimodel"
 COHERE2="cohere-transcribe-2.0-v2.aimodel"
 WAV="fixtures/sample.wav"
@@ -94,6 +95,7 @@ run "whisper base.en (v2 asset)" "$WHISPER_BASE_EN_V2" "quick brown fox"
 run "qwen3-asr 0.6b"     "$QWEN3_06" "test of the speech recognition"
 run "qwen3-asr 1.7b"     "$QWEN3_17" "test of the speech recognition"
 run "granite-speech-5"   "$GRANITE5" "quick brown fox"
+run "granite-speech-5 (v2 asset)" "$GRANITE5_V2" "quick brown fox"
 run "cohere2 nano en-US"  "$COHERE2_NANO" "test of the speech recognition"
 run "cohere2 nano auto"   "$COHERE2_NANO" "quick brown fox" --language auto
 run "cohere2 2.0 en-US"   "$COHERE2" "test of the speech recognition"

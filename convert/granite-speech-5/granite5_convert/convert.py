@@ -119,6 +119,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check-wav", nargs="*", default=[])
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--no-export", action="store_true", help="palettize + self-check only")
+    ap.add_argument("--graph", choices=["v1", "v2"], default="v1",
+                    help="v2: fp16 int8-b32 encode_<F> + decode_g5_<F> (prefill + the whole greedy decode "
+                         "as one in-graph while loop); see fast.py")
+    ap.add_argument("--weights", choices=["int8-b32", "fp16"], default="int8-b32", help="v2 weight format")
+    ap.add_argument("--only", choices=["all", "encode", "decode"], default="all", help="v2: export a subset")
     args = ap.parse_args(argv)
     output_path = Path(args.output).expanduser()
     windows = sorted({int(w) for w in args.windows.split(",")})
@@ -126,6 +131,8 @@ def main(argv: list[str] | None = None) -> int:
         assert w % BLOCK == 0, f"window {w} must be a multiple of {BLOCK} encoder frames"
     llm_q = args.quantize if args.llm_quantize == "same" else args.llm_quantize
 
+    if args.graph == "v2":
+        return convert_v2(args, output_path, windows)
     model, processor = load_model()
     tok = processor.tokenizer
     cfg = model.config.text_config
@@ -247,6 +254,75 @@ def main(argv: list[str] | None = None) -> int:
     }, indent=1))
     _dump_token_table(tok, output_path, vocab_size)
     print(f"Wrote {output_path} (enc={args.quantize}, llm={llm_q}) + granite5.json + tokens.json")
+    return 0
+
+
+def convert_v2(args, output_path: Path, windows: list[int]) -> int:
+    import coreai_torch
+
+    from . import fast
+
+    if output_path.exists():
+        raise SystemExit(f"{output_path} exists — write to a new path (never overwrite in place)")
+    model, processor = load_model()
+    tok = processor.tokenizer
+    cfg = model.config.text_config
+    hidden = cfg.hidden_size
+    vocab_size = model.lm_head.weight.shape[0]
+    pre_ids, post_ids = prompt_ids(processor)
+    enc = fast.FastG5Encoder(model).eval().half()
+    lm = fast.FastG5LM(model).eval().half()
+    t0 = time.time()
+    if args.weights == "int8-b32":
+        big = windows[-1]
+        enc = fast.quantize_int8_b32(enc, (torch.zeros(1, big, 160), torch.tensor([[big]], dtype=torch.int32)))
+        probe = fast.quantize_int8_b32(fast.G5StepProbe(lm).eval(), (torch.zeros(1, hidden, dtype=torch.float16),))
+        lm = probe.lm
+        print(f"int8-b32 quantized in {time.time() - t0:.0f}s")
+    fast._patch_branch_conversion()
+    converter = coreai_torch.TorchConverter()
+    manifest_windows = []
+    for w in windows:
+        rows = audio_tokens(w)
+        if args.only in ("all", "encode"):
+            e = fast.FastG5EncodeForCoreAI(enc, w).eval()
+            n = w * SAMPLES_PER_FRAME
+            fast.add_fn(converter, e, (torch.zeros(1, n), torch.tensor([n // 2], dtype=torch.int32)),
+                        f"encode_{w}", ["audio", "length"], ["audio_embeds"])
+        d = fast.FastG5DecodeForCoreAI(lm, rows, pre_ids, post_ids, MAX_NEW_TOKENS, EOS).eval()
+        if args.only in ("all", "decode"):
+            fast.add_fn(converter, d, fast.decode_example(d), f"decode_g5_{w}", fast.DECODE_INPUTS, fast.DECODE_OUTPUTS)
+        manifest_windows.append({"frames": w, "samples": w * SAMPLES_PER_FRAME, "audio_rows": rows,
+                                 "prefill_bucket": d.B, "cache_rows": d.M})
+        print(f"added window {w}: rows {rows}, prompt {d.B}, cache {d.M}")
+    t0 = time.time()
+    prog = converter.to_coreai()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    prog.save_asset(output_path)
+    print(f"to_coreai + save {time.time() - t0:.0f}s -> {output_path}")
+    (output_path / "granite5.json").write_text(json.dumps({
+        "format": 1,
+        "graph": "v2",
+        "model_id": MODEL_ID,
+        "eos_id": EOS,
+        "max_seq": max(m["cache_rows"] for m in manifest_windows),
+        "max_new_tokens": MAX_NEW_TOKENS,
+        "embed_n": EMBED_N,
+        "hidden": hidden,
+        "num_layers": cfg.num_hidden_layers,
+        "kv_heads": cfg.num_key_value_heads,
+        "head_dim": hidden // cfg.num_attention_heads,
+        "kv_dtype": "float16",
+        "samples_per_frame": SAMPLES_PER_FRAME,
+        "encoder_quantize": args.weights,
+        "llm_quantize": args.weights,
+        "transcribe_prompt": TRANSCRIBE_PROMPT,
+        "asr_pre_ids": pre_ids,
+        "asr_post_ids": post_ids,
+        "windows": manifest_windows,
+    }, indent=1))
+    _dump_token_table(tok, output_path, vocab_size)
+    print(f"Wrote {output_path} (v2, {args.weights}) + granite5.json + tokens.json")
     return 0
 
 

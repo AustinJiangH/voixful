@@ -330,6 +330,8 @@ milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
 | Granite TurboCTC | 25.7 s | **21.5 ms** | 23.7 ms | 9% faster |
 | Granite Speech NAR | 10.0 s | **68.5 ms** | 72.4 ms | 5% faster |
 | Granite Speech NAR | 25.7 s | **133.3 ms** | 151.3 ms | 12% faster |
+| Granite Speech 5.0 2B | 10.0 s | **310.3 ms** | 594.3 ms | 48% faster |
+| Granite Speech 5.0 2B | 25.7 s | **612.3 ms** | 1139.2 ms | 46% faster |
 
 That is about 270x real time for Nano and 130x for the 2B model on the 25.7 s
 clip. MLX side: `CohereLabs/cohere-transcribe-2.0-nano` and
@@ -341,7 +343,10 @@ timestamps (its faster mode; 166 / 199 ms with them);
 rows measured 2026-12-09 with the v2 assets (`<id>-v2.aimodel`); the Whisper Base pair
 decode in one in-graph while loop per pass (convert/whisper `--graph v3`);
 `ibm-granite/granite-speech-5.0-470m-turboctc` and `mlx-community/granite-speech-4.1-2b-nar-mlx`
-through mlx-audio 0.6.10 at bf16 (the NAR's 5-bit build: 70.6 / 150.3 ms). Clips:
+through mlx-audio 0.6.10 at bf16 (the NAR's 5-bit build: 70.6 / 150.3 ms);
+`ibm-granite/granite-speech-5.0-2b` through mlx-audio 0.6.10 at bf16 with `punctuate=True` (the
+same instruction Voixful sends; the v2 asset decodes the whole pass in one in-graph while loop,
+convert/granite-speech-5 `--graph v2`). Clips:
 FLEURS `en_us` test rows 110 (10.0 s) and 300 (25.7 s). The other backends
 have not reached MLX yet; their rows are added here as each one does.
 
@@ -360,7 +365,7 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 | Parakeet v2 (English) | ~0.07 s | mel 2 / encode 58 / decode 11 ms | best English WER of the small tier (5.39 leaderboard avg) |
 | Granite NAR 2B (v2 asset, 25.7 s clip) | ~0.13 s | encode 77 / edit 58 ms (mel in-graph) | best WER we ship (4.95); NO autoregressive loop — two dispatches per clip; `GRANITE_TRACE=1` |
 | Granite TurboCTC 470M (v2 asset) | ~0.01–0.02 s | one dispatch (mel + encoder + CTC argmax in-graph): 10 ms @10 s, 21 ms @25.7 s | WER 5.00 at Parakeet size; cased + punctuated (palette4 asset: lowercase); `TURBOCTC_TRACE=1` |
-| Granite Speech 5.0 2B | ~1.5 s | encode 124 / prefill 137 ms / 19 steps × 63 ms (encoder + LLM on ANE, mel in-graph) | punctuated multilingual SALM; decode is the per-step floor; `GRANITE5_TRACE=1` |
+| Granite Speech 5.0 2B (v2 asset, 25.7 s clip) | ~0.61 s | encode 79 / prefill + 50-token decode 533 ms in ONE loop dispatch (10 s clip: 310 ms total) | punctuated multilingual SALM; GPU, fp16 int8-b32; 1.1 GB peak footprint (palette4: 1.5 s on 5.5 s, 63 ms/step); `GRANITE5_TRACE=1` |
 | Canary-Qwen 2.5B | ~4 s | encode ~1-2 s / decode ~150 ms/token | best punctuation+casing; decode is state-transfer-bound (235 MB KV round-trip/step) — x4 unrolling + fp16 states are the known fixes; `CANARY_TRACE=1` |
 | Qwen3-ASR 0.6B | ~1.6 s | encode 360 (CPU) / prefill 90 / ~49 ms/token (ANE) | multilingual; encode must stay on CPU (ANE fp16 flips words); `QWEN3_TRACE=1` |
 | Cohere Transcribe 2 Nano | ~0.045 s | v2 asset: mel 1 / encode 9 / 25 tokens × 1.4 ms (10 s clip: 54 ms total, encode 12; 25.7 s: 94 ms, encode 17 — mlx-audio bf16 on the same clips: 59 / 103 ms) | GPU (the "ANE" placement runs the same Metal path); fast encoder (composite ops, int8 weights, 5–35 s windows) + `decoder.aimodel` (8 tokens per dispatch, prompt prefill); 0.82 GB peak footprint; published 0.5.0 asset: 93 / 157 ms; `COHERE2_TRACE=1` |

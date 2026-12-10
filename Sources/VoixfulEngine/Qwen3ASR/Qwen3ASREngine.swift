@@ -44,7 +44,15 @@ public actor Qwen3ASREngine {
         let asrBucket: Int
         var encodeName: String { "encode_\(melFrames)" }
         var prefillName: String { "prefill_asr_\(asrBucket)" }
+        /// v2 assets: prompt splice + prefill + the whole greedy decode in one loop.
+        var decodeLoopName: String { "decode_q3_\(melFrames)" }
     }
+
+    /// v2 assets (`qwen3_asr.json` "graph": "v2"): exact encoder (`encode_<W>` takes
+    /// the real mel length and masks the padding) + `decode_q3_<W>`; no step
+    /// function, no host KV caches, and only the real audio rows reach the LLM.
+    private let isV2: Bool
+    private let eosIds: Set<Int32>
 
     private let windows: [Window]
     private let eosId: Int32
@@ -110,6 +118,8 @@ public actor Qwen3ASREngine {
             throw ASRError.modelLoadFailed("missing/malformed qwen3_asr.json in \(modelURL.path)")
         }
         self.eosId = Int32(eos)
+        self.isV2 = (m["graph"] as? String) == "v2"
+        self.eosIds = Set(((m["eos_ids"] as? [Int]) ?? [eos]).map(Int32.init))
         self.asrTextId = (m["asr_text_id"] as? Int).map(Int32.init)
         self.maxSeq = maxSeq
         self.embedN = embedN
@@ -175,6 +185,12 @@ public actor Qwen3ASREngine {
         // detection is the graph's own state descriptor; the manifest "kv_dtype"
         // field is a fallback (fp32 default). Read from the DECODE instance —
         // that's where step_qwen3 runs.
+        if isV2 {
+            self.kvScalarType = .float16
+            self.kCache = NDArray(shape: [1], scalarType: .float16)
+            self.vCache = NDArray(shape: [1], scalarType: .float16)
+            return
+        }
         let decodeInstance = decModel
         var graphKV: NDArray.ScalarType? = nil
         if let desc = decodeInstance.functionDescriptor(for: "step_qwen3"),
@@ -280,7 +296,8 @@ public actor Qwen3ASREngine {
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         guard let smallest = windows.first else { return }
-        let names = [smallest.encodeName, smallest.prefillName, "step_qwen3", "embed_\(embedN)"]
+        let names = isV2 ? [smallest.encodeName, smallest.decodeLoopName]
+            : [smallest.encodeName, smallest.prefillName, "step_qwen3", "embed_\(embedN)"]
         let encModel = self.model, decModel = self.decodeModel
         for name in names where loaded[name] == nil && pending[name] == nil {
             let target = name.hasPrefix("encode_") ? encModel : decModel
@@ -300,6 +317,7 @@ public actor Qwen3ASREngine {
     }
 
     private func transcribeLocked(audio: [Float]) async throws -> Transcript {
+        if isV2 { return try await transcribeV2(audio: audio) }
         let t0 = CFAbsoluteTimeGetCurrent()
         // Whisper log-mel is a FIXED [nMels × 3000] (pad/trim to a 30 s window),
         // so there is a single encoder window; match it by frame count.
@@ -381,6 +399,82 @@ public actor Qwen3ASREngine {
         }
         return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines),
                           segments: [], language: nil)
+    }
+
+    /// Mel frames upstream's WhisperFeatureExtractor yields for `samples` (no 30 s
+    /// padding; the frame past the end is dropped).
+    static func melFrames(samples: Int) -> Int { samples / 160 }
+
+    /// Audio tokens the tower emits for `frames` mel frames (upstream
+    /// `_get_feat_extract_output_lengths`): 13 per full 100-frame chunk plus the
+    /// three stride-2 convs' output length of the tail chunk.
+    static func audioTokens(melFrames n: Int) -> Int {
+        let rem = n % 100
+        var a = (rem - 1) / 2 + 1
+        if rem == 0 { a = 0 }
+        a = rem == 0 ? 0 : (a - 1) / 2 + 1
+        a = rem == 0 ? 0 : (a - 1) / 2 + 1
+        return (n / 100) * 13 + a
+    }
+
+    private func transcribeV2(audio: [Float]) async throws -> Transcript {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let maxFrames = windows[windows.count - 1].melFrames
+        // torch.stft(center=True) sees a reflection past the real end, not zeros:
+        // write it after the real samples so every real mel frame matches upstream.
+        let used = min(audio.count, maxFrames * 160)
+        let tail = min(200, maxFrames * 160 - used, max(used - 1, 0))
+        var buf = Array(audio.prefix(used))
+        if tail > 0 { for k in 0..<tail { buf.append(audio[used - 2 - k]) } }
+        let n = min(Self.melFrames(samples: used), maxFrames)
+        let rows = Self.audioTokens(melFrames: n)
+        guard rows > 0 else { return Transcript(text: "", segments: [], language: nil) }
+        let window = windows.first(where: { $0.melFrames >= n }) ?? windows[windows.count - 1]
+        let melFlat = mel.logMel(samples: buf)            // [nMels × mel.melFrames]
+        let frames = mel.melFrames, nMels = self.nMels, W = window.melFrames
+        var melND = NDArray(shape: [1, nMels, W], scalarType: .float32)
+        var melMV = melND.mutableView(as: Float.self)
+        melMV.withUnsafeMutablePointer { ptr, _, _ in
+            melFlat.withUnsafeBufferPointer { src in
+                for m in 0..<nMels {
+                    ptr.advanced(by: m * W).update(from: src.baseAddress!.advanced(by: m * frames), count: min(W, frames))
+                }
+            }
+        }
+        var lenND = NDArray(shape: [1], scalarType: .int32)
+        lenND.setInt32(at: 0, to: Int32(n))
+        let tMel = CFAbsoluteTimeGetCurrent()
+        let encode = try await fn(window.encodeName)
+        try Task.checkCancellation()
+        var encOut = try await encode.run(inputs: ["mel": melND, "mel_length": lenND],
+                                          states: InferenceFunction.MutableViews())
+        guard let audioEmbeds = encOut.remove("audio_embeds")?.ndArray else {
+            throw ASRError.missingOutput("audio_embeds")
+        }
+        let tEnc = CFAbsoluteTimeGetCurrent()
+        try Task.checkCancellation()
+        var rowsND = NDArray(shape: [1], scalarType: .int32)
+        rowsND.setInt32(at: 0, to: Int32(rows))
+        let dec = try await fn(window.decodeLoopName)
+        var out = try await dec.run(inputs: ["audio_embeds": audioEmbeds, "rows": rowsND],
+                                    states: InferenceFunction.MutableViews())
+        let ids = LoopDecode.replayGreedy(try LoopDecode.tokens(&out), eos: eosIds, maxNew: Self.maxDecodeTokens)
+        let tASR = CFAbsoluteTimeGetCurrent()
+        let body: [Int32]
+        if let marker = asrTextId, let idx = ids.firstIndex(of: marker) {
+            body = Array(ids[(idx + 1)...])
+        } else {
+            body = ids
+        }
+        let text = detokenizer.decode(body)
+        if Self.trace {
+            let line = String(
+                format: "[qwen3/timing] v2 audio=%.1fs window=%d rows=%d | mel=%.0fms encode=%.0fms decode=%.0fms (%d tok)\n",
+                Double(audio.count) / 16_000, W, rows, (tMel - t0) * 1000, (tEnc - tMel) * 1000,
+                (tASR - tEnc) * 1000, ids.count)
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+        return Transcript(text: text.trimmingCharacters(in: .whitespacesAndNewlines), segments: [], language: nil)
     }
 
     // MARK: - Decode plumbing

@@ -110,14 +110,15 @@ extension ModelBackend {
         // on a name no other backend uses; its other functions (encode_<F>,
         // embed_<N>, prefill_g5_<L>) carry no `edit_`/`ctc_`/`decode_` prefix and
         // are stateless, so it must be claimed before the Parakeet fallback.
-        if fns.names.contains("step_granite5") {
+        // v2 assets replace the step with `decode_g5_<F>` (prefill + in-graph loop).
+        if fns.names.contains("step_granite5") || fns.names.contains(where: { $0.hasPrefix("decode_g5_") }) {
             return .granite5
         }
         // Qwen3-ASR SALM (Alibaba/Qwen): AR Qwen3 step function. Distinct
         // entrypoint (`step_qwen3`) so it isn't confused with Canary's `step_asr`;
         // like Canary its encode_<T> functions are stateless (would else fall
         // through to Parakeet), so it's checked up here before the fallbacks.
-        if fns.names.contains("step_qwen3") {
+        if fns.names.contains("step_qwen3") || fns.names.contains(where: { $0.hasPrefix("decode_q3_") }) {
             return .qwen3
         }
         // Canary-Qwen SALM: AR Qwen3 step functions. Checked first — its

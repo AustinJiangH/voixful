@@ -189,11 +189,12 @@ final class ModelRegistryTests: XCTestCase {
     /// Whisper Large v3 Turbo (cross K/V once, 8 decoder steps per
     /// dispatch, prompt prefill — convert/whisper) and Whisper Base / Base
     /// English (the same with the whole decode as one in-graph while loop,
-    /// convert/whisper `--graph v3`).
+    /// convert/whisper `--graph v3`), Granite TurboCTC / NAR and Granite Speech
+    /// 5.0 2B (prefill + the whole greedy decode as one in-graph while loop).
     static let v2Models: Set<String> = [
         "parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v3", "whisper-large-v3-turbo",
         "whisper-base", "whisper-base.en", "granite-speech-5.0-470m-turboctc",
-        "granite-speech-4.1-2b-nar",
+        "granite-speech-4.1-2b-nar", "granite-speech-5.0-2b",
     ]
 
     func testAssetNameFollowsConvention() throws {

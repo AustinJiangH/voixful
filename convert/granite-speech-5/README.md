@@ -128,6 +128,53 @@ Next speed levers (not done): an unrolled `step_granite5_x4` (Cohere's
 `decode_x4` pattern) to amortize per-dispatch cost, and padding the vocab so
 `lm_head` palettizes.
 
+## v2 graph: the whole pass in two dispatches (`--graph v2`)
+
+```sh
+python -m granite5_convert.convert --graph v2 \
+    --output ~/repos/voixful-models/2026-12/granite-speech-5.0-2b-v2.aimodel
+```
+
+`granite5_convert/fast.py`. Two functions per window (F = 400 / 1000 / 1800 encoder frames):
+
+- `encode_<F>(audio [1, F*320] f32, length [1] i32) -> audio_embeds [1, R, 2048] f16` — same
+  contract and padding masks as v1, rebuilt with the encoder recipe (fp16, q/kv fused, block
+  attention as one SDPA with the Shaw term + key padding mask as the additive mask, 1x1 convs as
+  Linears, BatchNorm folded, 0.5 FFN factor folded, Q-Former with SDPA; mel front-end and the
+  mid-layer CTC softmax in fp32).
+- `decode_g5_<F>(audio_embeds [1, R, 2048] f16, rows [1] i32) -> seq [360] i32, n [1] i32` — the
+  prompt `[pre ids ; audio[:rows] ; post ids]` is spliced in-graph (an index gather, the token
+  table inside the graph), prefilled in one causal pass, and decoded greedily by a torch
+  `while_loop` (-> `coreai.while_`, run on the GPU) until `<|end_of_text|>`, 360 tokens or the
+  engine's repetition guard (a period 1-3 cycle over the last 32 tokens). RoPE (YaRN, with the
+  attention scaling) is computed in-graph from the position; the four query heads of a KV group
+  attend as four query rows, so a step is a plain SDPA against the [L, 4, M, 128] f16 cache the
+  loop carries (M = prompt + 360). RMSNorm accumulates in fp32. `Granite5Engine` replays the 0.x
+  loop's stop rules over `seq[:n]` (`LoopDecode.replayGreedy`).
+
+Weights: int8 with one scale per 32 input channels on every Linear (coreai-opt cannot trace
+`while_loop`, so the LLM Linears are quantized on a loop-free one-step probe that shares them);
+the token table, depthwise convs and norms stay fp16. The coreai-torch 0.4.4 loop-body fixes
+are copied from convert/whisper (`_patch_branch_conversion`). Converting takes ~100 s.
+
+Measured (M5 Pro, GPU, warm median of 10 after 2; FLEURS en_us rows 110 / 300 = 10.0 / 25.7 s;
+mlx-audio 0.6.10 bf16 with `punctuate=True` — the same instruction — in the same session; the
+GPU showed a ~14 % background load from another app's UI during both batches):
+
+| asset | 10.0 s | 25.7 s | parity | size | peak footprint | cold load |
+|---|---|---|---|---|---|---|
+| palette4 (0.x, GPU) | 1787 ms | 3565 ms | 21/33 | 2079 MB | 2.1 GB | 180-250 s, ~58 GB peak RSS |
+| **v2** | **310.3** | **612.3** | **30/33** | 2707 MB | 1.1 GB | 10 s |
+| MLX bf16 | 594.3 | 1139.2 | | | | |
+
+Split (25.7 s): encode 79 ms, prefill + 50 decode steps 533 ms in one dispatch (~9.5 ms per
+step, process CPU ~40 ms per pass). Parity = text-identical to the upstream fp32 `generate`
+(`reference.transcribe`) on 23 English FLEURS clips (incl. the two timing clips and
+`fixtures/sample.wav`) + 10 fr/de/es/pt/ja clips; the published palette4 asset was run with its
+default (ANE) placement. v2 misses: one comma ("countries and traffic"), one comma
+("húmedas exprímalos"), 行為 -> 好意 (the palette4 asset has the same 好意). Eager fp16 with
+fp16 weights matched the reference on the three clips checked (inferred: the misses come from int8 weights).
+
 ## License
 
 - Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).
