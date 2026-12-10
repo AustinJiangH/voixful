@@ -198,7 +198,7 @@ final class ModelRegistryTests: XCTestCase {
         "whisper-base", "whisper-base.en", "granite-speech-5.0-470m-turboctc",
         "granite-speech-4.1-2b-nar", "granite-speech-5.0-2b",
         "whisper-small", "whisper-medium", "whisper-large-v3",
-        "qwen3-asr-0.6b",
+        "qwen3-asr-0.6b", "qwen3-asr-1.7b",
     ]
 
     func testAssetNameFollowsConvention() throws {

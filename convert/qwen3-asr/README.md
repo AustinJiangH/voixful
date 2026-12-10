@@ -247,6 +247,77 @@ carry three loop functions, which the playbook's fourth-pass rule now forbids fo
 The gap to the fastest MLX build (4-bit) is ~45 % on the 0.6B; the custom-Metal-attention route
 that closed Whisper's gap was not applied here (not enough time this pass).
 
+## v3 graph (`--graph v3`): right-sized prefill, one two-level decode loop, int4 GPTQ — shipped as `<id>-v2.aimodel`
+
+```sh
+# 0.6B (windows 12 / 20 / 30 s)
+python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-0.6B \
+    --llm4 all --head4 --round4 gptq --calib calib.txt \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+# 1.7B (windows 12 / 16 / 20 / 24 / 27 / 30 s: its prefill is compute-bound, so finer windows pay)
+python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-1.7B \
+    --windows 1200,1600,2000,2400,2700,3000 --llm4 all --head4 --round4 gptq --calib calib.txt \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel
+```
+
+`calib.txt` lists one wav per line. The shipped assets used 36 clips, none of them in the parity set:
+FLEURS `en_us` test rows 3, 26, 49, … (every 23rd row, 4–28 s, skipping parity rows; 12 clips) and
+three FLEURS validation clips (rows 0, 37, 74, … that are 4–28 s) for each of `cmn_hans_cn`, `de_de`,
+`ja_jp`, `fr_fr`, `es_419`, `ar_eg`, `ko_kr`, `vi_vn`. Conversion: 0.6B ~15 min, 1.7B ~8 min after
+the calibration transcripts, 42 GB peak RSS for the 1.7B.
+
+`qwen3_asr_convert/fast3.py` (encoder unchanged from v2):
+
+- `encode_<W>` as v2; `prefill_q3_<W>(audio_embeds, rows) -> first [1] i32, plen [1] i32,
+  kv [2, L, KV, BMAX, D] f16`: the prompt for window W only (a 10 s clip prefills 171 rows, not
+  405), its K/V zero-padded to the largest window's prompt length.
+- `decode_q3(first, plen, kv) -> seq [400] i32, n [1] i32`: the asset's ONLY loop function (the
+  MPSGraph `WhileOpHandler` load crash rule), shared by every window. Two nested while loops: an
+  outer loop over blocks of 16 steps carries the generated cache `[2, L, KV, 416, D]`; the inner
+  loop carries only a `[2, L, KV, 16, D]` block, which the outer loop writes into the cache once
+  per block. A loop-carried tensor is copied every time the body rewrites it (0.6B: 0.52 ms/step
+  between 100 and 400 carried rows, ~1.7 µs per row), so the per-step copy shrinks 25x.
+- Self-attention: one custom Metal kernel per layer (1024 threads per query head, GQA 16/8,
+  D 128) reading the valid prompt rows (< plen), generated rows (< n - 1), block rows and the
+  step's own row in place — no slicing, masking or concatenation.
+- Weights: audio tower int8-b32; LLM Linears and lm_head int4 with one fp16 scale per 32 input
+  channels; embedding rows int8. coreai-torch 0.4.4 packs int4 only for top-level weights; inside
+  a while-loop body they stayed int8 bytes (no speedup) until `fast._patch_subbyte_in_loops`
+  (0.6B 300-step loop 4.17 -> 3.26 ms/step). Rounding: `--round4 gptq` (`gptq.py`: Hessians of every
+  Linear input from the fp32 upstream model transcribing the calibration clips, GPTQ error feedback
+  column by column, per-32-column scale picked by a squared-error search).
+- The engine takes this path when `qwen3_asr.json` says `"graph": "v3"`.
+
+Measured (M5 Pro, GPU, warm median of 10 after 2, alternating with mlx-audio 0.6.10 A B A B, two
+rounds, "Device Utilization %" 0–44 % from other apps before the batches):
+
+| | v3 (shipped) | MLX 4-bit | MLX 6-bit | MLX 8-bit | v2 (int8, unshipped; timing and parity from the fourth pass) | published palette |
+|---|---|---|---|---|---|---|
+| 0.6B, 10.0 s / 25.7 s | **99–103 / 202–212 ms** | 124–130 / 218–230 | 137–140 / 251–253 | 158–160 / 281 | 170 / 334 | wrong text |
+| 1.7B, 10.0 s / 25.7 s | **199–200 / 348 ms** | 213 / 385 | 286 / 498–523 | 333–347 / 622–634 | 346 / 619–629 | empty text |
+| parity 0.6B / 1.7B | 20/49 / 31/49 | 16 / 25 | 27 / 35 | 27 / 34 | 42 / 46 (earlier 49-clip set; int8 fake-quant on this set: 43 for the 0.6B) | 2 / 1 |
+| size 0.6B / 1.7B | 676 / 1573 MB | | | | 961 / 2391 | 533 / 1404 |
+| peak footprint | 1.2 / 2.0 GB | | | | 1.0 / 1.0 | 1.9 / 2.0 (fresh 2.2 / 4.3) |
+| cold load + first 5.5 s pass, cached / fresh | 0.8 / 4.6 s; 0.8 / 7.6 s | | | | 1.1 / 6.5; 2.1 / 9.5 | 5.7 / 14.7; 6.3 / 32.6 |
+
+Parity = text-identical to upstream `Qwen3ASRModel.transcribe` (fp32, CPU, language auto) on 23
+English clips (FLEURS `en_us` test rows 110, 300 + 20 more of 4–28 s, `fixtures/sample.wav`) and
+the 26 FLEURS clips in 13 languages of the Cohere 2 test set. Load stress: 0 crashes in 10 fresh +
+50 cached loads in each of two binaries (a bench tool and the `voixful` CLI) for each asset.
+
+Where a 0.6B step goes (int4, single-level loop, 300 forced steps, ~3.6 ms/step on a partly busy
+GPU; ablations): MLP 0.91 ms, attention 0.57 (almost all of it the switch between MPSGraph ops and
+a custom kernel: a kernel that only copies q costs the same, a second chained custom kernel adds
+~0–6 µs), lm_head 0.32, input RMSNorms 0.13, q/k norms 0.11, RoPE 0.10, the rest (q/k/v and o
+GEMVs, embedding, cache update, loop) ~1.5. The two-level loop then brought the same benchmark to
+2.8 ms/step. int4 accuracy (0.6B, parity): round-to-nearest 17–18/49, squared-error scale search 18,
+GPTQ 20, int8 42–43; 16-column blocks no better; int8 lm_head +1; int8 in the first or the last four
+layers +2 each (fake-quant screens on CPU) — the int8 layers would cost most of the 25.7 s margin
+over MLX 4-bit, so the shipped builds are int4 throughout. Tried without gain: custom int8 GEMV
+kernels with the RMSNorm / SwiGLU / residual fused (MLP no faster than MPSGraph's; with q/k/v and
+o as custom GEMVs too, specialization ran > 150 s in MPSGraph's MemrefDeallocationPass); asymmetric
+int4 (uint4 + zero point: 1.6x slower than int8).
+
 ## License
 
 - Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).
