@@ -1026,7 +1026,7 @@
         "hi"
       ],
       "params": "0.6B",
-      "convertedSizeMB": 676,
+      "convertedSizeMB": 960,
       "singlePassWindowSeconds": 30,
       "accuracy": 3,
       "speed": 7,
@@ -1034,7 +1034,7 @@
       "wer": null,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "v2 asset (convert/qwen3-asr --graph v3 --llm4 all --head4 --round4 gptq): exact fp16 audio encoder with int8 weights (one scale per 32 input channels); per window (12/20/30 s) an encode and a right-sized prompt prefill, then the whole greedy decode as ONE in-graph loop function shared by all windows (an outer loop over 16-step blocks whose inner loop carries only a 16-row K/V block; one custom Metal GQA attention kernel per layer reads the prompt, generated and block rows in place). LLM weights int4 with one scale per 32 input channels, rounded by GPTQ on 36 calibration clips (none in the parity set); lm_head int4, embedding rows int8. Warm pass on GPU, M5 Pro: 99-103 ms for a 10 s clip, 202-212 ms for 25.7 s (mlx-audio 0.6.10, mlx-community/Qwen3-ASR-0.6B-4bit, same session: 124-130 / 218-230 ms; 6-bit 137-140 / 251-253; 8-bit 158-160 / 281); speed 7 is from the 25.7 s pass. Text-identical to upstream Qwen3ASRModel.transcribe (fp32, CPU) on 20/49 clips (23 English + 26 in 13 languages; published palette asset 2/49; MLX 4/6/8-bit 16/27/27; an int8 build of the same graph 42/49 is slower than MLX 4-bit). Peak footprint 1.2 GB, cold load with a cached specialization 0.8 s (published 1.9 GB / 5.7 s). convertedSizeMB is measured (du -sm). wer is null because the 0.6B variant is not yet on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
+      "notes": "v2 asset (convert/qwen3-asr --graph v3, int8 weights): exact fp16 audio encoder; per window (12/20/30 s) an encode and a right-sized prompt prefill, then the whole greedy decode as ONE in-graph loop function shared by all windows (an outer loop over 16-step blocks whose inner loop carries only a 16-row K/V block; one custom Metal GQA attention kernel per layer reads the prompt, generated and block rows in place). All weights int8 with one scale per 32 input channels (the int4 GPTQ build of the same graph was faster but text-identical to upstream on only 16/49 clips, so it is not shipped). Text-identical to upstream Qwen3ASRModel.transcribe (fp32, CPU) on 41/49 clips (23 English + 26 in 13 languages; mlx-audio 0.6.10 4/6/8-bit 10/23/25). Warm pass on GPU, M5 Pro, other apps holding the GPU at 93-97 %: 131 ms for a 10 s clip, 255-256 ms for 25.7 s (same minutes, mlx-community/Qwen3-ASR-0.6B 4-bit 125-126 / 220-222, 6-bit 133 / 243-247, 8-bit 158-159 / 272-275); speed 7 is from the 25.7 s pass. Peak footprint 1.35 GB. convertedSizeMB is measured (du -sm). wer is null because the 0.6B variant is not yet on the Open ASR Leaderboard, so accuracy uses the 'unknown' bucket (3). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-qwen3-asr-0.6b",
@@ -1070,15 +1070,15 @@
         "hi"
       ],
       "params": "1.7B",
-      "convertedSizeMB": 1573,
+      "convertedSizeMB": 2399,
       "singlePassWindowSeconds": 30,
       "accuracy": 7,
-      "speed": 7,
+      "speed": 5,
       "shortDescription": "Multilingual SALM (52 languages); competitive with top commercial APIs.",
       "wer": 5.76,
       "license": "Apache-2.0",
       "excludeFromDownloads": false,
-      "notes": "v2 asset (convert/qwen3-asr --graph v3 --windows 1200,1600,2000,2400,2700,3000 --llm4 all --head4 --round4 gptq): exact fp16 audio encoder with int8 weights (one scale per 32 input channels); per window an encode and a right-sized prompt prefill, then the whole greedy decode as ONE in-graph loop function shared by all windows (an outer loop over 16-step blocks whose inner loop carries only a 16-row K/V block; one custom Metal GQA attention kernel per layer reads the prompt, generated and block rows in place). LLM weights int4 with one scale per 32 input channels, rounded by GPTQ on 36 calibration clips (none in the parity set); lm_head int4, embedding rows int8. Warm pass on GPU, M5 Pro: 199-200 ms for a 10 s clip, 348 ms for 25.7 s (mlx-audio 0.6.10, mlx-community/Qwen3-ASR-1.7B-4bit, same session: 213 / 385 ms; 6-bit 286 / 498-523; 8-bit 333-347 / 622-634); speed 7 is from the 25.7 s pass. Text-identical to upstream Qwen3ASRModel.transcribe (fp32, CPU) on 31/49 clips (23 English + 26 in 13 languages; published palette asset 1/49; MLX 4/6/8-bit 25/35/34). Peak footprint 2.0 GB, cold load with a cached specialization 0.8 s (published 2.0 GB / 6.3 s). convertedSizeMB is measured (du -sm). wer 5.76 is the reported Open ASR Leaderboard multilingual average (accuracy 7 is derived from it). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
+      "notes": "v2 asset (convert/qwen3-asr --graph v3 --windows 1200,1600,2000,2400,2700,3000, int8 weights): exact fp16 audio encoder; per window an encode and a right-sized prompt prefill, then the whole greedy decode as ONE in-graph loop function shared by all windows (two nested loops, one custom Metal GQA attention kernel per layer). All weights int8 with one scale per 32 input channels (the int4 GPTQ build was faster but text-identical to upstream on only 26/49 clips, so it is not shipped). Text-identical to upstream Qwen3ASRModel.transcribe (fp32, CPU) on 44/49 clips (23 English + 26 in 13 languages; mlx-audio 0.6.10 4/6/8-bit 18/33/33). Warm pass on GPU, M5 Pro, other apps holding the GPU at 93-97 %: 297-299 ms for a 10 s clip, 519-529 ms for 25.7 s (same minutes, mlx-community/Qwen3-ASR-1.7B 4-bit 217-218 / 392-396, 6-bit 275-276 / 494-502, 8-bit 323-324 / 577-580); speed 5 is from the 25.7 s pass. Peak footprint 2.2 GB. convertedSizeMB is measured (du -sm). wer 5.76 is the reported Open ASR Leaderboard multilingual average (accuracy 7 is derived from it). Qwen3-ASR supports 52 languages/dialects; `languages` is a confident representative subset pending confirmation of the full list.",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-qwen3-asr-1.7b",

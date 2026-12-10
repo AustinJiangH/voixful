@@ -247,7 +247,46 @@ carry three loop functions, which the playbook's fourth-pass rule now forbids fo
 The gap to the fastest MLX build (4-bit) is ~45 % on the 0.6B; the custom-Metal-attention route
 that closed Whisper's gap was not applied here (not enough time this pass).
 
-## v3 graph (`--graph v3`): right-sized prefill, one two-level decode loop, int4 GPTQ — shipped as `<id>-v2.aimodel`
+## v3 graph (`--graph v3`): right-sized prefill, one two-level decode loop — shipped as `<id>-v2.aimodel` with int8 weights (2026-12-10)
+
+**Shipped since 2026-12-10: int8 everywhere** (accuracy first — the int4 builds below lost too much
+parity; rule: a wired build must be text-identical to upstream on at least as many clips as our int8
+build minus one):
+
+```sh
+python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-0.6B --windows 1200,2000,3000 \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel          # ~70 s, 8.6 GB peak RSS
+python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-1.7B \
+    --windows 1200,1600,2000,2400,2700,3000 \
+    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel          # ~72 s, 18.5 GB peak RSS
+```
+
+Every build tried on 2026-12-10 (parity = text-identical to upstream fp32 `transcribe` on the 49-clip
+set: 23 English FLEURS clips incl. rows 110 / 300 and `fixtures/sample.wav`, 26 FLEURS clips in 13
+languages; warm median ms 10.0 / 25.7 s, other apps holding the GPU at 86–97 % "Device Utilization",
+A B A B against mlx-audio 0.6.10):
+
+| build | 0.6B parity | 0.6B ms | 1.7B parity | 1.7B ms |
+|---|---|---|---|---|
+| **int8 (shipped)** | **41/49** | 131 / 255–256 | **44/49** | 297–299 / 519–529 |
+| int8 + lm_head int4 GPTQ (`--head4`) | 34/49 | 124 / 243 | | |
+| int8 + MLP down int4 GPTQ (`--llm4 down`) | 24/49 | 140 / 246 | | |
+| int8, inner-loop block 8 / 40 rows (default 16) | | 132 / 257, 132 / 257 | | |
+| int4 GPTQ everywhere (the previously wired build) | 16/49 | 99–100 / 202–203 | 26/49 | 202–204 / 354–358 |
+| MLX 4-bit | 10/49 | 125–126 / 220–222 | 18/49 | 217–218 / 392–396 |
+| MLX 6-bit | 23/49 | 133 / 243–247 | 33/49 | 275–276 / 494–502 |
+| MLX 8-bit | 25/49 | 158–159 / 272–275 | 33/49 | 323–324 / 577–580 |
+
+The int8 builds are the most accurate builds on either side by far and faster than MLX 8-bit, but
+slower than MLX 4-bit (both sizes) and 6-bit (1.7B; 0.6B on the 25.7 s clip). Sizes 960 / 2399 MB
+(int4: 676 / 1573), peak footprint 1.35 / 2.2 GB (int4 1.35 / 2.2), engine init 37 ms (functions
+load on the first pass: fresh specialization 3.2 / 7.0 s, int4 4.3 / 9.0 s). Load stress (MPSGraph
+`WhileOpHandler` rule): 10 fresh + 50 cached loads in a bench binary and in the `voixful` CLI, 0/240
+crashes. Transcripts of every clip any build gets wrong: `~/repos/voixful-models/parity-results/`.
+The int4 assets are kept outside `2026-12/` (`2026-12-int4-not-wired/`). `--hess-cache` stores the
+GPTQ calibration Hessians so int4 variants can be screened without recomputing them.
+
+Previous int4 recipe (not shipped any more):
 
 ```sh
 # 0.6B (windows 12 / 20 / 30 s)

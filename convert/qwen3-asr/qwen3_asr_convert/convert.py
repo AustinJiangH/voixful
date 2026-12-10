@@ -199,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="v3: int4 rounding: round-to-nearest of max/7.5 scales, a per-block scale "
                              "search minimising the squared weight error, or GPTQ error feedback on "
                              "calibration activations (--calib)")
+    parser.add_argument("--hess-cache", default=None,
+                        help="v3 --round4 gptq: .pt file to reuse / store the calibration Hessians "
+                             "(they depend only on --model and --calib)")
     parser.add_argument("--calib", default=None,
                         help="v3 --round4 gptq: text file with one calibration wav path per line")
     args = parser.parse_args(argv)
@@ -488,7 +491,14 @@ def convert_v3(args, output_path: Path, windows: list[int]) -> int:
         if args.round4 == "gptq":
             from .gptq import collect_hessians
             wavs = [x.strip() for x in Path(args.calib).read_text().splitlines() if x.strip()]
-            Hs = collect_hessians(args.model, wavs)
+            hc = Path(args.hess_cache) if args.hess_cache else None
+            if hc is not None and hc.exists():
+                Hs = torch.load(hc)
+                print(f"GPTQ Hessians from {hc}")
+            else:
+                Hs = collect_hessians(args.model, wavs)
+                if hc is not None:
+                    torch.save({k: v.float() for k, v in Hs.items()}, hc)
 
         def requant(lin, w, hname):
             if args.round4 == "mse":
