@@ -371,12 +371,14 @@ ENCODE_INPUTS, ENCODE_OUTPUTS = ["mel", "mel_length"], ["audio_embeds"]
 DECODE_INPUTS, DECODE_OUTPUTS = ["audio_embeds", "rows"], ["seq", "n"]
 
 
-def quantize_int8_b32(module: nn.Module, example: tuple, block: int = 32, dtype=torch.int8) -> nn.Module:
-    """int8 (or `dtype`=torch.int4) weights, one scale per `block` input channels, on every Linear."""
+def quantize_int8_b32(module: nn.Module, example: tuple, block: int = 32, dtype=torch.int8,
+                      qscheme: str = "symmetric") -> nn.Module:
+    """int8 (or `dtype`=torch.int4/uint4) weights, one scale (and with qscheme "asymmetric" one zero
+    point) per `block` input channels, on every Linear."""
     from coreai_opt.quantization import ExecutionMode, ModuleQuantizerConfig, Quantizer, QuantizerConfig
     from coreai_opt.quantization.spec import PerBlockGranularity, QuantizationScheme, QuantizationSpec
 
-    spec = QuantizationSpec(dtype=dtype, qscheme=QuantizationScheme.SYMMETRIC,
+    spec = QuantizationSpec(dtype=dtype, qscheme=QuantizationScheme(qscheme),
                             granularity=PerBlockGranularity(axis=None, block_size=block))
     cfg = QuantizerConfig(global_config=ModuleQuantizerConfig(op_input_spec=None, op_output_spec=None,
                                                               op_state_spec={"weight": spec}),
@@ -440,3 +442,33 @@ def add_fn(converter, module: nn.Module, example: tuple, name: str, inputs: list
         export_fn=lambda m: torch.export.export(m, args=example).run_decompositions(coreai_torch.get_decomp_table()),
         input_names=inputs, output_names=outputs, entrypoint_name=name)
 
+
+
+def _patch_subbyte_in_loops():
+    """coreai-torch 0.4.4 narrows int4 weights to packed 4-bit storage only for
+    `constexpr_blockwise_shift_scale` ops in the TOP-LEVEL graph; inside a while_loop body the
+    quantized data stays int8 (twice the bytes, and the step reads all of it). After the stock
+    pass, narrow every remaining int8 `*.quantized_data` constant whose values all fit
+    [-8, 7] to a packed 4-bit IntxTensor (an int8-quantized tensor always uses |q| = 127
+    somewhere in every block, so the range test cannot misfire on int8 weights)."""
+    import coreai_torch.converter as C
+    from coreai_torch._compression._intx import IntxTensor
+
+    if getattr(C.inject_subbyte_tensors, "_voixful_patched", False):
+        return
+    orig = C.inject_subbyte_tensors
+
+    def patched(program):
+        orig(program)
+        for name, t in list(program.state_dict.items()):
+            if (name.endswith("quantized_data") and type(t) is torch.Tensor and t.dtype == torch.int8
+                    and t.numel() and int(t.min()) >= -8 and int(t.max()) <= 7):
+                program.state_dict[name] = IntxTensor.from_unpacked(t, 4)
+                zp = name[: -len("quantized_data")] + "zero_point"
+                z = program.state_dict.get(zp)
+                if z is not None and type(z) is torch.Tensor and z.dtype == torch.int8:
+                    program.state_dict[zp] = IntxTensor.from_unpacked(z, 4)
+        return program
+
+    patched._voixful_patched = True
+    C.inject_subbyte_tensors = patched

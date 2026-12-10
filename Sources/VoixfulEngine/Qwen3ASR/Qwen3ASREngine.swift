@@ -46,7 +46,16 @@ public actor Qwen3ASREngine {
         var prefillName: String { "prefill_asr_\(asrBucket)" }
         /// v2 assets: prompt splice + prefill + the whole greedy decode in one loop.
         var decodeLoopName: String { "decode_q3_\(melFrames)" }
+        /// v3 assets: the right-sized prompt prefill for this window (no loop).
+        var v3PrefillName: String { "prefill_q3_\(melFrames)" }
     }
+
+    /// v3 assets (`"graph": "v3"`): `encode_<W>` + `prefill_q3_<W>` per window and ONE
+    /// `decode_q3` loop shared by every window (one loop function per asset: the
+    /// MPSGraph WhileOpHandler load crash). The prefill hands the loop the first token,
+    /// the prompt length and the prompt K/V padded to the largest window's rows.
+    private let isV3: Bool
+    private static let v3LoopName = "decode_q3"
 
     /// v2 assets (`qwen3_asr.json` "graph": "v2"): exact encoder (`encode_<W>` takes
     /// the real mel length and masks the padding) + `decode_q3_<W>`; no step
@@ -118,7 +127,9 @@ public actor Qwen3ASREngine {
             throw ASRError.modelLoadFailed("missing/malformed qwen3_asr.json in \(modelURL.path)")
         }
         self.eosId = Int32(eos)
-        self.isV2 = (m["graph"] as? String) == "v2"
+        let graph = m["graph"] as? String
+        self.isV3 = graph == "v3"
+        self.isV2 = graph == "v2" || graph == "v3"
         self.eosIds = Set(((m["eos_ids"] as? [Int]) ?? [eos]).map(Int32.init))
         self.asrTextId = (m["asr_text_id"] as? Int).map(Int32.init)
         self.maxSeq = maxSeq
@@ -302,7 +313,8 @@ public actor Qwen3ASREngine {
     public func prewarm() {
         guard ProcessInfo.processInfo.environment["VOIXFUL_PREWARM"] != "0" else { return }
         guard let smallest = windows.first else { return }
-        let names = isV2 ? [smallest.encodeName, smallest.decodeLoopName]
+        let names = isV3 ? [smallest.encodeName, smallest.v3PrefillName, Self.v3LoopName]
+            : isV2 ? [smallest.encodeName, smallest.decodeLoopName]
             : [smallest.encodeName, smallest.prefillName, "step_qwen3", "embed_\(embedN)"]
         let encModel = self.model, decModel = self.decodeModel
         for name in names where loaded[name] == nil && pending[name] == nil {
@@ -461,9 +473,22 @@ public actor Qwen3ASREngine {
         try Task.checkCancellation()
         var rowsND = NDArray(shape: [1], scalarType: .int32)
         rowsND.setInt32(at: 0, to: Int32(rows))
-        let dec = try await fn(window.decodeLoopName)
-        var out = try await dec.run(inputs: ["audio_embeds": audioEmbeds, "rows": rowsND],
+        var out: InferenceFunction.Outputs
+        if isV3 {
+            let prefill = try await fn(window.v3PrefillName)
+            var p = try await prefill.run(inputs: ["audio_embeds": audioEmbeds, "rows": rowsND],
+                                          states: InferenceFunction.MutableViews())
+            guard let first = p.remove("first")?.ndArray, let plen = p.remove("plen")?.ndArray,
+                  let kv = p.remove("kv")?.ndArray else { throw ASRError.missingOutput("first/plen/kv") }
+            try Task.checkCancellation()
+            let loop = try await fn(Self.v3LoopName)
+            out = try await loop.run(inputs: ["first": first, "plen": plen, "kv": kv],
+                                     states: InferenceFunction.MutableViews())
+        } else {
+            let dec = try await fn(window.decodeLoopName)
+            out = try await dec.run(inputs: ["audio_embeds": audioEmbeds, "rows": rowsND],
                                     states: InferenceFunction.MutableViews())
+        }
         let ids = LoopDecode.replayGreedy(try LoopDecode.tokens(&out), eos: eosIds, maxNew: Self.maxDecodeTokens)
         let tASR = CFAbsoluteTimeGetCurrent()
         let body: [Int32]

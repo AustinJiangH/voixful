@@ -182,12 +182,25 @@ def main(argv: list[str] | None = None) -> int:
              "at palette6 (both the 0.6B and 1.7B decoders collapse at 4-bit) and "
              "otherwise follows --quantize")
     parser.add_argument("--check-wav", default=None)
-    parser.add_argument("--graph", choices=["v1", "v2"], default="v1",
+    parser.add_argument("--graph", choices=["v1", "v2", "v3"], default="v1",
                         help="v2: exact fp16 int8-b32 encode_<W> + decode_q3_<W> (prefill + the whole greedy "
                              "decode as one in-graph while loop); see fast.py")
     parser.add_argument("--weights", choices=["int8-b32", "fp16"], default="int8-b32", help="v2 weight format")
     parser.add_argument("--llm-int4", action="store_true",
                         help="v2: int4-b32 on the decoder layers' Linears (lm_head stays int8-b32)")
+    parser.add_argument("--llm4", default="",
+                        help="v3: decoder Linear groups stored int4-b32 (comma list of qkv,o,gate_up,down; "
+                             "'all' = every group); the rest int8-b32")
+    parser.add_argument("--llm4-layers", default="", help="v3: layer range a:b the --llm4 groups apply to")
+    parser.add_argument("--head4", action="store_true", help="v3: lm_head int4-b32 (default int8-b32)")
+    parser.add_argument("--block-rows", type=int, default=16,
+                        help="v3: decode steps per inner loop (the inner loop carries only this many K/V rows)")
+    parser.add_argument("--round4", choices=["rtn", "mse", "gptq"], default="mse",
+                        help="v3: int4 rounding: round-to-nearest of max/7.5 scales, a per-block scale "
+                             "search minimising the squared weight error, or GPTQ error feedback on "
+                             "calibration activations (--calib)")
+    parser.add_argument("--calib", default=None,
+                        help="v3 --round4 gptq: text file with one calibration wav path per line")
     args = parser.parse_args(argv)
     if args.output is None:
         args.output = f"./{args.model.split('/')[-1].lower()}-{args.quantize}.aimodel"
@@ -198,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.graph == "v2":
         return convert_v2(args, output_path, windows)
+    if args.graph == "v3":
+        return convert_v3(args, output_path, windows)
     model, processor = load_model(args.model)
     mods = extract_modules(model, processor)
     del model  # mods hold everything export needs; drop the top-level ref so the
@@ -409,6 +424,140 @@ def convert_v2(args, output_path: Path, windows: list[int]) -> int:
     }, indent=1))
     _dump_token_table(tok, output_path, vocab_size)
     print(f"Wrote {output_path} (v2, {args.weights}) + qwen3_asr.json + tokens.json")
+    return 0
+
+
+def requant_int4_mse(lin: torch.nn.Module, w: torch.Tensor, block: int = 32) -> None:
+    """Overwrite a coreai-opt int4-b32 Linear's quantized data and scales: per block of `block`
+    input channels, the scale (max|w| * alpha / 7.5, alpha in [0.6, 1]) that minimises the squared
+    weight error (round-to-nearest, clamp [-8, 7]); the stock rule is alpha = 1."""
+    p = lin.parametrizations.weight[0]
+    R, C = w.shape
+    blk = w.float().view(R, C // block, block)
+    mx = blk.abs().amax(-1, keepdim=True).clamp_min(1e-12)
+    best_q, best_s, berr = None, None, None
+    for alpha in torch.linspace(0.6, 1.0, 21):
+        sc = mx * alpha / 7.5
+        q = torch.round(blk / sc).clamp(-8, 7)
+        e = (q * sc - blk).pow(2).sum(-1, keepdim=True)
+        if best_q is None:
+            best_q, best_s, berr = q, sc, e
+        else:
+            m = e < berr
+            best_q, best_s, berr = torch.where(m, q, best_q), torch.where(m, sc, best_s), torch.where(m, e, berr)
+    with torch.no_grad():
+        p.quantized_data.copy_(best_q.view(R, C).to(p.quantized_data.dtype))
+        p.scale.copy_(best_s.view(p.scale.shape).to(p.scale.dtype))
+
+
+def convert_v3(args, output_path: Path, windows: list[int]) -> int:
+    """v3 (fast3.py): encode_<W> + prefill_q3_<W> per window, ONE decode_q3 loop with custom Metal
+    attention; LLM weights int8-b32, optionally int4-b32 on chosen groups / layers / lm_head."""
+    import copy
+
+    from . import fast, fast3
+
+    if output_path.exists():
+        raise SystemExit(f"{output_path} exists — write to a new path (never overwrite in place)")
+    if windows == DEFAULT_WINDOWS:
+        windows = V2_WINDOWS
+    model, processor = load_model(args.model)
+    mods = extract_modules(model, processor)
+    tok = mods["tokenizer"]
+    thinker = model.thinker
+    hidden = thinker.model.config.hidden_size
+    vocab_size = mods["text_lm"].lm_head.weight.shape[0]
+    pre_ids, post_ids = mods["pre_ids"], mods["post_ids"]
+    enc = fast.FastQ3Encoder(thinker.audio_tower).eval().half()
+    lm = fast.FastQ3LM(thinker).eval().half()
+    del model, mods
+    gc.collect()
+    groups = ["qkv", "o", "gate_up", "down"] if args.llm4 == "all" else [g for g in args.llm4.split(",") if g]
+    lo, hi = (0, lm.L) if not args.llm4_layers else tuple(int(x) for x in args.llm4_layers.split(":"))
+    want4 = bool(groups) or args.head4
+    big = fast.FastQ3EncodeForCoreAI(enc, windows[-1]).eval()
+    big = fast.quantize_int8_b32(big, fast.encode_example(big))
+    enc = big.enc
+    pristine = copy.deepcopy(lm) if want4 else None
+    ex = (torch.zeros(1, hidden, dtype=torch.float16),)
+    lm = fast.quantize_int8_b32(fast.Q3StepProbe(lm).eval(), ex).lm
+    if want4:
+        fp = copy.deepcopy(pristine)
+        p4 = fast.quantize_int8_b32(fast.Q3StepProbe(pristine).eval(), ex, dtype=torch.int4).lm
+        Hs = None
+        if args.round4 == "gptq":
+            from .gptq import collect_hessians
+            wavs = [x.strip() for x in Path(args.calib).read_text().splitlines() if x.strip()]
+            Hs = collect_hessians(args.model, wavs)
+
+        def requant(lin, w, hname):
+            if args.round4 == "mse":
+                requant_int4_mse(lin, w)
+            elif args.round4 == "gptq":
+                from .gptq import gptq_int4
+                q, sc = gptq_int4(w, Hs[hname])
+                p = lin.parametrizations.weight[0]
+                with torch.no_grad():
+                    p.quantized_data.copy_(q.to(p.quantized_data.dtype))
+                    p.scale.copy_(sc.view(p.scale.shape).to(p.scale.dtype))
+
+        for li in range(lo, hi):
+            for name in groups:
+                lin = getattr(p4.layers[li], name)
+                requant(lin, getattr(fp.layers[li], name).weight.detach(), f"{li}.{name}")
+                setattr(lm.layers[li], name, lin)
+            print(f"layer {li} int4 {groups}", flush=True)
+        if args.head4:
+            requant(p4.lm_head, fp.lm_head.weight.detach(), "lm_head")
+            lm.lm_head = p4.lm_head
+        del fp
+    print(f"quantized: int4 {groups} layers {lo}:{hi} head4={args.head4} round={args.round4}")
+    fast._patch_branch_conversion()
+    fast._patch_subbyte_in_loops()
+    converter = coreai_torch.TorchConverter()
+    S_W = {w: fast.FastQ3EncodeForCoreAI(enc, w).S for w in windows}
+    bmax = len(pre_ids) + S_W[windows[-1]] + len(post_ids)
+    manifest_windows = []
+    for w in windows:
+        e = fast.FastQ3EncodeForCoreAI(enc, w).eval()
+        fast.add_fn(converter, e, fast.encode_example(e), f"encode_{w}", fast.ENCODE_INPUTS, fast.ENCODE_OUTPUTS)
+        p = fast3.FastQ3PrefillForCoreAI(lm, e.S, pre_ids, post_ids, bmax).eval()
+        fast.add_fn(converter, p, fast3.prefill_example(p), f"prefill_q3_{w}", fast3.PREFILL_INPUTS,
+                    fast3.PREFILL_OUTPUTS)
+        manifest_windows.append({"mel_frames": w, "audio_len": e.S, "asr_bucket": p.B, "cache_rows": bmax + MAX_NEW_TOKENS})
+        print(f"added window {w}: audio rows {e.S}, prompt {p.B} (padded to {bmax})")
+    loop = fast3.FastQ3Loop2ForCoreAI(lm, bmax, MAX_NEW_TOKENS, EOS_IDS, blk=args.block_rows).eval()
+    fast.add_fn(converter, loop, fast3.loop_example(loop), "decode_q3", fast3.LOOP_INPUTS, fast3.LOOP_OUTPUTS)
+    converter.register_custom_kernels(list(fast3.KERNELS.values()))
+    prog = converter.to_coreai()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    prog.save_asset(output_path)
+    weights = "int8-b32" + (f"+int4-b32[{','.join(groups)}@{lo}:{hi}]" if groups else "") + \
+        ("+head-int4" if args.head4 else "") + (f"+{args.round4}" if want4 else "")
+    (output_path / "qwen3_asr.json").write_text(json.dumps({
+        "format": 1,
+        "graph": "v3",
+        "model_id": args.model,
+        "eos_id": EOS,
+        "eos_ids": EOS_IDS,
+        "asr_text_id": tok.convert_tokens_to_ids("<asr_text>"),
+        "max_seq": bmax + MAX_NEW_TOKENS,
+        "max_new_tokens": MAX_NEW_TOKENS,
+        "block_rows": args.block_rows,
+        "embed_n": EMBED_N,
+        "hidden": hidden,
+        "num_layers": lm.L,
+        "kv_heads": lm.KV,
+        "head_dim": lm.D,
+        "n_mels": enc.n_mels,
+        "kv_dtype": "float16",
+        "weights": weights,
+        "asr_pre_ids": pre_ids,
+        "asr_post_ids": post_ids,
+        "windows": manifest_windows,
+    }, indent=1))
+    _dump_token_table(tok, output_path, vocab_size)
+    print(f"Wrote {output_path} (v3, {weights}) + qwen3_asr.json + tokens.json")
     return 0
 
 

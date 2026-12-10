@@ -28,6 +28,9 @@ final class BackendClassifyTests: XCTestCase {
                        .granite5)
         XCTAssertEqual(ModelBackend.classify(fns(["encode_1200", "encode_3000", "decode_q3_1200", "decode_q3_3000"])),
                        .qwen3)
+        // v3: per-window encode_<W> + prefill_q3_<W>, one shared `decode_q3` loop
+        XCTAssertEqual(ModelBackend.classify(fns(["encode_1200", "encode_3000", "prefill_q3_1200",
+                                                  "prefill_q3_3000", "decode_q3"])), .qwen3)
     }
 
     func testGranite5ByStepEntrypoint() {

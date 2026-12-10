@@ -118,7 +118,7 @@ extension ModelBackend {
         // entrypoint (`step_qwen3`) so it isn't confused with Canary's `step_asr`;
         // like Canary its encode_<T> functions are stateless (would else fall
         // through to Parakeet), so it's checked up here before the fallbacks.
-        if fns.names.contains("step_qwen3") || fns.names.contains(where: { $0.hasPrefix("decode_q3_") }) {
+        if fns.names.contains("step_qwen3") || fns.names.contains(where: { $0.hasPrefix("decode_q3") }) {
             return .qwen3
         }
         // Canary-Qwen SALM: AR Qwen3 step functions. Checked first — its
