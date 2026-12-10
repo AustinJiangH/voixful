@@ -233,6 +233,20 @@ convert inside loop bodies). Crashed MPSGraph at load: a loop carrying per-layer
 (59 values). Remaining gap ~1 ms per step on 0.6B (MLX's fused rms_norm / rope /
 sdpa_vector / qmv kernels; ours are ~40 small kernels per layer).
 
+### Re-measured 2026-12-09 (fourth pass) — still not shipped
+
+Warm median ms (10.0 / 25.7 s), alternating with MLX (mlx-audio 0.6.10), two rounds:
+0.6B v2 169.5-170.0 / 333.7-334.4 vs MLX 4-bit 121.7-122.5 / 206.8-207.9, 6-bit 128.9-129.2 /
+238.2-238.9, 8-bit 159.0 / 261.6; 1.7B v2 346.1-346.4 / 619.2-629.3 vs 4-bit 219.6-221.2 /
+395.4-398.1, 6-bit 283.0-283.2 / 495.9-499.9, 8-bit 330.0 / 577.9. Parity on the 49-clip set
+(text-identical to upstream `Qwen3ASRModel.transcribe`, fp32 CPU, language auto): v2 0.6B 42/49,
+1.7B 46/49; published palette assets 3/49 and 1/49; mlx-audio 0.6B 4-bit 15, 6-bit 27, 8-bit 28;
+1.7B 4-bit 21, 6-bit 32, 8-bit 33 (inferred: mlx-audio's pipeline differs from upstream beyond
+quantization, since even 8-bit misses ~40 %). Load stress: 0/61 crashes for each v2 asset, but they
+carry three loop functions, which the playbook's fourth-pass rule now forbids for wired assets.
+The gap to the fastest MLX build (4-bit) is ~45 % on the 0.6B; the custom-Metal-attention route
+that closed Whisper's gap was not applied here (not enough time this pass).
+
 ## License
 
 - Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).

@@ -124,6 +124,10 @@ def main(argv: list[str] | None = None) -> int:
                          "as one in-graph while loop); see fast.py")
     ap.add_argument("--weights", choices=["int8-b32", "fp16"], default="int8-b32", help="v2 weight format")
     ap.add_argument("--only", choices=["all", "encode", "decode"], default="all", help="v2: export a subset")
+    ap.add_argument("--decode-windows", default="largest",
+                    help="v2: windows that get their own decode_g5_<F> loop ('largest' or 'all'). "
+                         "One loop function per asset is the load-safety rule (MPSGraph WhileOpHandler "
+                         "crash, see README); the engine pads a smaller window's audio rows to it")
     args = ap.parse_args(argv)
     output_path = Path(args.output).expanduser()
     windows = sorted({int(w) for w in args.windows.split(",")})
@@ -290,7 +294,7 @@ def convert_v2(args, output_path: Path, windows: list[int]) -> int:
             fast.add_fn(converter, e, (torch.zeros(1, n), torch.tensor([n // 2], dtype=torch.int32)),
                         f"encode_{w}", ["audio", "length"], ["audio_embeds"])
         d = fast.FastG5DecodeForCoreAI(lm, rows, pre_ids, post_ids, MAX_NEW_TOKENS, EOS).eval()
-        if args.only in ("all", "decode"):
+        if args.only in ("all", "decode") and (args.decode_windows == "all" or w == windows[-1]):
             fast.add_fn(converter, d, fast.decode_example(d), f"decode_g5_{w}", fast.DECODE_INPUTS, fast.DECODE_OUTPUTS)
         manifest_windows.append({"frames": w, "samples": w * SAMPLES_PER_FRAME, "audio_rows": rows,
                                  "prefill_bucket": d.B, "cache_rows": d.M})

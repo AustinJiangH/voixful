@@ -200,9 +200,9 @@ to `whisper_convert.reference`; the published column is the 0.x palette4 asset o
 
 | model | v3 loop int8 (before) | v4 int8 | mlx-whisper 4-bit | mlx 8-bit | v4 parity | published | MLX 4-bit / 8-bit parity |
 |---|---|---|---|---|---|---|---|
-| small | 64.3 / 101.3 | **59.0 / 91.4** | 71.1 / 102.9 | 72.2 / 110.0 | 44/49 | 24/49 | MLXPAR_small |
-| medium | 166.8 / 275.4 | **142.1 / 232.3** | 170.5 / 257.3 | MLX8_medium | 49/49 | 27/49 | MLXPAR_medium |
-| large-v3 | 293.0 / 486.3 | **258.7 / 409.6** | 302.7 / 427.0 | MLX8_large | 47/49 | 31/49 | MLXPAR_large |
+| small | 64.3 / 101.3 | **59.0 / 91.4** | 71.1 / 102.9 | 72.2 / 110.0 | 44/49 | 24/49 | 18/49 / 37/49 |
+| medium | 166.8 / 275.4 | **142.1 / 232.3** | 170.5 / 257.3 | 195.6 / 301.0 | 49/49 | 27/49 | 29/49 / 35/49 |
+| large-v3 | 293.0 / 486.3 | **258.7 / 409.6** | 302.7 / 427.0 | 344.5 / 520.0 | 47/49 | 31/49 | 37/49 / 35/49 |
 
 Step costs (microbenchmark, forced steps, int8 decoder): Small 1.79 ms/step (v3) -> 1.66 (metal
 self-attention) -> 1.58 (also a 64-row cache); Medium with metal self-attention: cross-attention by

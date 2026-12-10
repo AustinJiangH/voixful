@@ -175,6 +175,20 @@ default (ANE) placement. v2 misses: one comma ("countries and traffic"), one com
 ("húmedas exprímalos"), 行為 -> 好意 (the palette4 asset has the same 好意). Eager fp16 with
 fp16 weights matched the reference on the three clips checked (inferred: the misses come from int8 weights).
 
+### One decode loop per asset (`--decode-windows largest`, the default since 2026-12-09)
+
+The first v2 asset carried one `decode_g5_<F>` loop per window (three `while` loops). It crashed
+MPSGraph (`GPU::WhileOpHandler` null dereference while initializing the loop ops) on 2 of ~110
+stress loads — the first load after a fresh specialization and one load during a parity run, both
+while several functions compiled at once — and a 3-loop Whisper asset crashed on every load in one
+build of our tools and on none in another (COREAI-SPEED-PLAYBOOK.md, fourth pass). The asset now
+carries `encode_400/1000/1800` and only `decode_g5_1800`; `Granite5Engine` zero-pads a smaller
+window's audio rows to 360 (rows past `rows` are never attended). Parity 31/33 vs upstream fp32
+on this pass's clip set (misses: one comma in es, 行為 -> 好意 in ja; the 3-loop asset: 30/33 on the
+previous pass's clips — its run on this set crashed at load, see above). Warm pass 333-350 / 633-646 ms (10.0 / 25.7 s) vs 316-329 /
+636-642 for the 3-loop asset in the same batch (the 10 s clip now prefills the 36 s prompt
+bucket); peak footprint 0.82 GB (1.12). Load stress: see the playbook.
+
 ## License
 
 - Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).
