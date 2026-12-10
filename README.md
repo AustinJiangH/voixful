@@ -358,8 +358,8 @@ Warm per-utterance numbers, M5 Pro, 5.5 s clip, palette4 assets:
 | Parakeet v2 (full-context, v2 asset, 25.7 s clip) | ~0.05 s | mel 5 / encode 26–34 / decode 21 ms | fp16 int8-b32 SDPA encoder; CPU transducer decode from `transducer.json/.bin` in the asset |
 | Cohere 2B (AED) | ~0.29 s | mel 1 / encode 127 / decode 160 ms | + ~1.1 s one-time encoder window load, hidden by `prepare()` prewarm in session use |
 | Parakeet v2 (English) | ~0.07 s | mel 2 / encode 58 / decode 11 ms | best English WER of the small tier (5.39 leaderboard avg) |
-| Granite NAR 2B | ~0.29 s | encode 115 / edit 170 ms (mel in-graph) | best WER we ship (4.95); NO autoregressive loop — two dispatches per clip; `GRANITE_TRACE=1` |
-| Granite TurboCTC 470M | ~0.07 s | one dispatch (mel + encoder + CTC argmax in-graph): 65 ms @10 s window, 89 ms @20 s | WER 5.00 at Parakeet size; lowercase/no punctuation; `TURBOCTC_TRACE=1` |
+| Granite NAR 2B (v2 asset, 25.7 s clip) | ~0.13 s | encode 77 / edit 58 ms (mel in-graph) | best WER we ship (4.95); NO autoregressive loop — two dispatches per clip; `GRANITE_TRACE=1` |
+| Granite TurboCTC 470M (v2 asset) | ~0.01–0.02 s | one dispatch (mel + encoder + CTC argmax in-graph): 10 ms @10 s, 21 ms @25.7 s | WER 5.00 at Parakeet size; cased + punctuated (palette4 asset: lowercase); `TURBOCTC_TRACE=1` |
 | Granite Speech 5.0 2B | ~1.5 s | encode 124 / prefill 137 ms / 19 steps × 63 ms (encoder + LLM on ANE, mel in-graph) | punctuated multilingual SALM; decode is the per-step floor; `GRANITE5_TRACE=1` |
 | Canary-Qwen 2.5B | ~4 s | encode ~1-2 s / decode ~150 ms/token | best punctuation+casing; decode is state-transfer-bound (235 MB KV round-trip/step) — x4 unrolling + fp16 states are the known fixes; `CANARY_TRACE=1` |
 | Qwen3-ASR 0.6B | ~1.6 s | encode 360 (CPU) / prefill 90 / ~49 ms/token (ANE) | multilingual; encode must stay on CPU (ANE fp16 flips words); `QWEN3_TRACE=1` |
