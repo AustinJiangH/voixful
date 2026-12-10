@@ -173,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="v4 with --caps: omit the plain full-size whisper_decode_loop (the "
                              "m<M> + c<M-1> pair covers every pass)")
     parser.add_argument("--attn", choices=["split", "sdpa", "metal"], default="split", help="v4 self-attention form")
+    parser.add_argument("--xattn", choices=["sdpa", "metal", "split"], default="sdpa",
+                        help="v4 cross-attention: the SDPA composite or one custom Metal kernel per layer")
     parser.add_argument("--softmax16", action="store_true", help="v4: self-attention softmax in fp16")
     parser.add_argument("--loop-only", action="store_true", help="v3/v4: skip whisper_encode_kv (microbenchmarks)")
     parser.add_argument("--unroll", type=int, default=8, help="v2: decoder steps per dispatch")
@@ -324,6 +326,8 @@ def _write_sidecars(model, args, output_path, n_mels, mel_frames, t_enc, d_model
                          **({"decode_unroll": args.unroll} if args.graph == "v2" else {}),
                          "encoder_quantize": args.enc_quantize, "decoder_quantize": args.dec_quantize,
                          **({"decoder_fp16": args.dec_keep_fp16} if args.dec_keep_fp16 else {}),
+                         **({"loop": "v4", "self_attention": args.attn, "cross_attention": args.xattn,
+                             "loop_caps": args.caps} if args.graph == "v4" else {}),
                          **({"decoder_int4": args.dec_int4} if args.dec_int4 else {})})
         (output_path / "whisper.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -348,7 +352,7 @@ def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_pat
         if args.graph == "v4":
             from .fast import WhisperDecodeLoop4
             loop = WhisperDecodeLoop4(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0,
-                                      attn=args.attn, softmax32=not args.softmax16).eval().half()
+                                      attn=args.attn, softmax32=not args.softmax16, xattn=args.xattn).eval().half()
         else:
             loop = WhisperDecodeLoop(model, max_cache_len, eot, t_enc, p_len if args.prefill else 0).eval().half()
         if args.enc_quantize == "int8-b32":
@@ -372,19 +376,19 @@ def _export_v2(model, args, n_mels, mel_frames, t_enc, max_cache_len, output_pat
             assert args.graph == "v4" and cap < max_cache_len
             from .fast import WhisperDecodeLoop4
             small = WhisperDecodeLoop4(model, cap, eot, t_enc, p_len if args.prefill else 0,
-                                       attn=args.attn, softmax32=not args.softmax16).eval().half()
+                                       attn=args.attn, softmax32=not args.softmax16, xattn=args.xattn).eval().half()
             for name in LOOP_LINEARS:      # the SAME (quantized) Linears: one weight copy in the asset
                 setattr(small, name, getattr(loop, name))
             add_fn(converter, small, loop_example(small), f"whisper_decode_loop_m{cap}", LOOP_INPUTS, LOOP_OUTPUTS)
             # its continuation: the full-size loop that prefills positions 0 .. cap-2 in one pass
             cont = WhisperDecodeLoop4(model, max_cache_len, eot, t_enc, cap - 1,
-                                      attn=args.attn, softmax32=not args.softmax16).eval().half()
+                                      attn=args.attn, softmax32=not args.softmax16, xattn=args.xattn).eval().half()
             for name in LOOP_LINEARS:
                 setattr(cont, name, getattr(loop, name))
             add_fn(converter, cont, loop_example(cont), f"whisper_decode_loop_c{cap - 1}", LOOP_INPUTS, LOOP_OUTPUTS)
-        from .fast import _ATTN_KERNELS
-        if _ATTN_KERNELS:
-            converter.register_custom_kernels(list(_ATTN_KERNELS.values()))
+        from .fast import _ATTN_KERNELS, _XATTN_KERNELS
+        if _ATTN_KERNELS or _XATTN_KERNELS:
+            converter.register_custom_kernels(list(_ATTN_KERNELS.values()) + list(_XATTN_KERNELS.values()))
         t0 = time.time()
         prog = converter.to_coreai()
         output_path.parent.mkdir(parents=True, exist_ok=True)

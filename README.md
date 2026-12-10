@@ -79,10 +79,10 @@ All converted models live at **[huggingface.co/AustinJiangH](https://huggingface
 | **Qwen3-ASR 1.7B** | 1.4 GB | 52 languages | 30 s | Wide language coverage, files | [🤗 `voixful-qwen3-asr-1.7b`](https://huggingface.co/AustinJiangH/voixful-qwen3-asr-1.7b) |
 | **Whisper Base** | 147 MB | 99 languages | 30 s | Tiny multilingual baseline | [🤗 `voixful-whisper-base`](https://huggingface.co/AustinJiangH/voixful-whisper-base) |
 | **Whisper Base English** | 147 MB | English | 30 s | Tiny English baseline | [🤗 `voixful-whisper-base.en`](https://huggingface.co/AustinJiangH/voixful-whisper-base.en) |
-| **Whisper Small** | 634 MB | 99 languages | 30 s |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
-| **Whisper Medium** | 1.9 GB | 99 languages | 30 s |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
+| **Whisper Small** | 414 MB | 99 languages | 30 s |  | [🤗 `voixful-whisper-small`](https://huggingface.co/AustinJiangH/voixful-whisper-small) |
+| **Whisper Medium** | 1.2 GB | 99 languages | 30 s |  | [🤗 `voixful-whisper-medium`](https://huggingface.co/AustinJiangH/voixful-whisper-medium) |
 | **Whisper Large v3 Turbo** | 1.5 GB | 99 languages | 30 s | Best Whisper speed/accuracy balance | [🤗 `voixful-whisper-large-v3-turbo`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3-turbo) |
-| **Whisper Large v3** | 3.8 GB | 99 languages | 30 s | Most accurate Whisper | [🤗 `voixful-whisper-large-v3`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3) |
+| **Whisper Large v3** | 2.4 GB | 99 languages | 30 s | Most accurate Whisper | [🤗 `voixful-whisper-large-v3`](https://huggingface.co/AustinJiangH/voixful-whisper-large-v3) |
 
 **Which one?** Nemotron for the lowest-latency English dictation. Cohere Transcribe 2 for
 the best accuracy or for several languages. Parakeet v2 or Granite TurboCTC for the
@@ -326,6 +326,12 @@ milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
 | Whisper Base | 25.7 s | **39.2 ms** | 46.1 ms | 15% faster |
 | Whisper Base English | 10.0 s | **26.8 ms** | 28.0 ms | 4% faster |
 | Whisper Base English | 25.7 s | **43.4 ms** | 46.6 ms | 7% faster |
+| Whisper Small | 10.0 s | **59.0 ms** | 71.1 ms | 17% faster |
+| Whisper Small | 25.7 s | **91.4 ms** | 102.9 ms | 11% faster |
+| Whisper Medium | 10.0 s | **142.1 ms** | 170.5 ms | 17% faster |
+| Whisper Medium | 25.7 s | **232.3 ms** | 257.3 ms | 10% faster |
+| Whisper Large v3 | 10.0 s | **258.7 ms** | 302.7 ms | 15% faster |
+| Whisper Large v3 | 25.7 s | **409.6 ms** | 427.0 ms | 4% faster |
 | Granite TurboCTC | 10.0 s | **10.1 ms** | 14.0 ms | 28% faster |
 | Granite TurboCTC | 25.7 s | **21.5 ms** | 23.7 ms | 9% faster |
 | Granite Speech NAR | 10.0 s | **68.5 ms** | 72.4 ms | 5% faster |
@@ -339,9 +345,12 @@ clip. MLX side: `CohereLabs/cohere-transcribe-2.0-nano` and
 `mlx-community/parakeet-tdt-0.6b-v2` / `-v3` through parakeet-mlx 0.8.0 at bf16;
 `mlx-community/whisper-large-v3-turbo-q4` through mlx-whisper 0.4.3 without
 timestamps (its faster mode; 166 / 199 ms with them);
-`mlx-community/whisper-base-mlx-4bit` / `whisper-base.en-mlx-4bit` the same way. Parakeet and Whisper
+`mlx-community/whisper-base-mlx-4bit` / `whisper-base.en-mlx-4bit` / `whisper-small-mlx-4bit` /
+`whisper-medium-mlx-4bit` / `whisper-large-v3-mlx-4bit` the same way (greedy, temperature 0; the
+Small / Medium / Large v3 rows were measured alternately with MLX, A B A B). Parakeet and Whisper
 rows measured 2026-12-09 with the v2 assets (`<id>-v2.aimodel`); the Whisper Base pair
-decode in one in-graph while loop per pass (convert/whisper `--graph v3`);
+decode in one in-graph while loop per pass (convert/whisper `--graph v3`), Small / Medium /
+Large v3 the same loop with custom Metal attention kernels (`--graph v4`);
 `ibm-granite/granite-speech-5.0-470m-turboctc` and `mlx-community/granite-speech-4.1-2b-nar-mlx`
 through mlx-audio 0.6.10 at bf16 (the NAR's 5-bit build: 70.6 / 150.3 ms);
 `ibm-granite/granite-speech-5.0-2b` through mlx-audio 0.6.10 at bf16 with `punctuate=True` (the

@@ -157,6 +157,59 @@ in-loop `torch.cond` that attends over 64 cache rows while i < 64 (324 vs 326 ms
 int8 encoder (small: 16.6 vs 16.1 ms), fp16 lm_head with int8 layers (base: 22/23 English
 parity, +4 ms).
 
+## v4 graph: the loop with custom Metal attention (`--graph v4`) — Small, Medium, Large v3
+
+```sh
+python -m whisper_convert.convert --model-id openai/whisper-medium --graph v4 --attn metal --xattn split \
+    --dec-quantize int8-b32 --output ~/repos/voixful-models/2026-12/whisper-medium-v2.aimodel
+```
+
+Same two functions and engine path as v3 (`whisper_encode_kv` + `whisper_decode_loop`, M = 224);
+the loop step is cheaper:
+
+- `--attn metal`: the self-attention of a step is ONE custom Metal kernel per layer
+  (`coreai_torch.TorchMetalKernel`, `fast.metal_attn_kernel`): one 256-thread threadgroup per head
+  reads the layer's valid cache rows straight out of the loop-carried [L, H, M, D] cache plus the
+  step's own new row, softmax, weighted sum. v3 concatenated the layer's cache with the new row
+  (two whole-cache copies per layer-step) before the SDPA composite.
+- `--xattn split`: cross-attention over the 1500 encoder frames as two kernels per layer
+  (`fast.metal_xattn_split`): 8 key chunks per head in parallel (max, sum, unnormalized output per
+  chunk), then a combine. The SDPA composite here cost ~60 us per layer-step on Medium; a single
+  1024-thread threadgroup per head (`--xattn metal`) was faster than SDPA on Medium/Large but slower
+  on Small (12 heads = 12 threadgroups).
+- Custom kernels in a `while_loop` body: the kernel objects must be created outside the traced
+  forward (in `__init__`), and the dispatch-size tensors passed as module buffers to
+  `kernel.torch_custom_op(...)` (calling the kernel inside the body fails functionalization:
+  "Attempting to use FunctionalTensor on its own"). Metal 4 `tensor` element access is
+  innermost-first: a torch `[l, h, m, d]` tensor is read as `t[d, m, h, l]`.
+- `--caps 64` (not used by the shipped assets) adds `whisper_decode_loop_m64` (a 64-row loop) and
+  `whisper_decode_loop_c63` (the full loop continuing from 63 prefilled positions); the engine runs
+  the short loop and continues when it fills up (text-identical on the 49 clips; −0.08 ms/step on
+  Small). It puts three while loops in one asset, which broke the load-safety rule below.
+
+**Load-safety rule: one loop function per asset.** MPSGraph segfaults in
+`GPU::WhileOpHandler::WhileOpHandler` (null + 8) while initializing a specialized module that
+contains loops. Whether it does depends on the graph AND on the host binary: the 3-loop Medium asset
+crashed 100 % of loads (even loading only `whisper_encode_kv`) in one build of the benchmark tool and
+0 % in another build with identical code on that path; with one loop it loaded in both. See the
+2026-12-09 "fourth pass" findings in COREAI-SPEED-PLAYBOOK.md.
+
+Measured (M5 Pro, GPU, warm median of 10 after 2, alternating with MLX in the same batch; parity on
+the 49-clip set: 23 English incl. `fixtures/sample.wav` + 26 FLEURS clips in 13 languages, text-identical
+to `whisper_convert.reference`; the published column is the 0.x palette4 asset on the same clips):
+
+| model | v3 loop int8 (before) | v4 int8 | mlx-whisper 4-bit | mlx 8-bit | v4 parity | published | MLX 4-bit / 8-bit parity |
+|---|---|---|---|---|---|---|---|
+| small | 64.3 / 101.3 | **59.0 / 91.4** | 71.1 / 102.9 | 72.2 / 110.0 | 44/49 | 24/49 | MLXPAR_small |
+| medium | 166.8 / 275.4 | **142.1 / 232.3** | 170.5 / 257.3 | MLX8_medium | 49/49 | 27/49 | MLXPAR_medium |
+| large-v3 | 293.0 / 486.3 | **258.7 / 409.6** | 302.7 / 427.0 | MLX8_large | 47/49 | 31/49 | MLXPAR_large |
+
+Step costs (microbenchmark, forced steps, int8 decoder): Small 1.79 ms/step (v3) -> 1.66 (metal
+self-attention) -> 1.58 (also a 64-row cache); Medium with metal self-attention: cross-attention by
+SDPA ~1.5 ms of a ~4.3 ms step (no cross-attention: 2.8 ms). int4-b32 on fc1/fc2 (`--dec-int4 fc1,fc2`):
+Large v3 252 / 398 ms but parity 42/49, Medium 40/49 — the int8 builds already beat MLX, so not used.
+Sizes 414 / 1198 / 2357 MB (published palette4: 634 / 1897 / 3773); peak footprint 0.49 / 0.88 / 1.42 GB.
+
 ## Self-contained asset
 
 `convert.py` writes two files INSIDE the `.aimodel` dir so the runtime needs no

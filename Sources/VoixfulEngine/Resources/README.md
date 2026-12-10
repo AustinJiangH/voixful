@@ -72,10 +72,11 @@ Latencies are the warm per-utterance pass numbers measured on M5 Pro (README
 | slower | 2 |
 
 Applied: nemotron / nemotron-3.5 (streaming) → 10 · parakeet v2/v3 (~0.07 s) → 9 · granite /
-cohere (~0.29 s) → 7 · whisper-base / whisper-base.en (~0.25 s) → 7 · whisper-small (~0.55 s) → 5 ·
-whisper-large-v3-turbo (~0.9 s) → 5 · whisper-medium (~1.5 s) → 5 ·
+cohere (~0.29 s) → 7 · whisper-base / whisper-base.en (~0.25 s) → 7 · whisper-small (v2 asset: ~0.09 s on the
+25.7 s clip) → 9 · whisper-large-v3-turbo (~0.9 s) → 5 · whisper-medium (v2 asset: ~0.23 s on 25.7 s) → 7 ·
+whisper-large-v3 (v2 asset: ~0.41 s on 25.7 s) → 7 ·
 granite-speech-5.0-2b (v2 asset: ~0.61 s on the 25.7 s clip, 0.31 s on 10 s; one in-graph decode loop per pass) → 5 ·
-whisper-large-v3 (~2.5 s) → 3 · qwen3-asr-0.6b (~1.6 s) / qwen3-asr-1.7b (~2.3 s) → 3 ·
+qwen3-asr-0.6b (~1.6 s) / qwen3-asr-1.7b (~2.3 s) → 3 ·
 cohere-transcribe-2.0-nano (~0.22 s) / cohere-transcribe-2.0 (~0.41 s) → 7 ·
 canary (~4 s) → 2.
 

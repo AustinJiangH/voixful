@@ -431,6 +431,187 @@ _ATTN_SRC = f"""
     }}
 """
 
+_XATTN_SRC = f"""
+    // cross-attention for one decode step: one threadgroup (1024 threads) per head, D == 64,
+    // T keys; scores by simdgroup (32 lanes x 2 dims per key, coalesced), softmax, then
+    // 16 partial sums per output dim
+    const int h = int(tg.x);
+    const int t = int(tid.x);
+    const int lane = t & 31;
+    const int sg = t >> 5;
+    threadgroup float p[TKEYS];
+    threadgroup float red[32];
+    threadgroup float part[16 * 64];
+    const float q0 = float(q[{_ix('0', 'h', '0', 'lane')}]);
+    const float q1 = float(q[{_ix('0', 'h', '0', 'lane + 32')}]);
+    float mloc = -INFINITY;
+    for (int m = sg; m < TKEYS; m += 32) {{
+        float a = q0 * float(ck[{_ix('LI', 'h', 'm', 'lane')}]) + q1 * float(ck[{_ix('LI', 'h', 'm', 'lane + 32')}]);
+        a = simd_sum(a) * SCALE;
+        if (lane == 0) p[m] = a;
+        mloc = max(mloc, a);
+    }}
+    if (lane == 0) red[sg] = mloc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float mx = red[0];
+    for (int j = 1; j < 32; ++j) mx = max(mx, red[j]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sl = 0.0f;
+    for (int m = t; m < TKEYS; m += 1024) {{ float e = exp(p[m] - mx); p[m] = e; sl += e; }}
+    sl = simd_sum(sl);
+    if (lane == 0) red[sg] = sl;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sm = 0.0f;
+    for (int j = 0; j < 32; ++j) sm += red[j];
+    const int d = t & 63;
+    const int pr = t >> 6;
+    float acc = 0.0f;
+    for (int m = pr; m < TKEYS; m += 16)
+        acc += p[m] * float(cv[{_ix('LI', 'h', 'm', 'd')}]);
+    part[pr * 64 + d] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < 64) {{
+        float o_ = 0.0f;
+        for (int j = 0; j < 16; ++j) o_ += part[j * 64 + t];
+        o[{_ix('0', 'h', '0', 't')}] = half(o_ / sm);
+    }}
+"""
+
+_XATTN_KERNELS: dict = {}
+
+XSPLIT = 8   # key chunks per head for the split cross-attention
+
+_XA_SRC = f"""
+    // split cross-attention, pass 1: threadgroup (256 threads) = (head, chunk of CHUNK keys)
+    const int g = int(tg.x);
+    const int h = g / NSPLIT;
+    const int c = g - h * NSPLIT;
+    const int t = int(tid.x);
+    const int lane = t & 31;
+    const int sg = t >> 5;
+    const int m0 = c * CHUNK;
+    const int m1 = min(m0 + CHUNK, TKEYS);
+    threadgroup float p[CHUNK];
+    threadgroup float red[8];
+    threadgroup float part[4 * 64];
+    const float q0 = float(q[{_ix('0', 'h', '0', 'lane')}]);
+    const float q1 = float(q[{_ix('0', 'h', '0', 'lane + 32')}]);
+    float mloc = -INFINITY;
+    for (int m = m0 + sg; m < m1; m += 8) {{
+        float a = q0 * float(ck[{_ix('LI', 'h', 'm', 'lane')}]) + q1 * float(ck[{_ix('LI', 'h', 'm', 'lane + 32')}]);
+        a = simd_sum(a) * SCALE;
+        if (lane == 0) p[m - m0] = a;
+        mloc = max(mloc, a);
+    }}
+    if (lane == 0) red[sg] = mloc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float mx = red[0];
+    for (int j = 1; j < 8; ++j) mx = max(mx, red[j]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sl = 0.0f;
+    for (int m = t; m < m1 - m0; m += 256) {{ float e = exp(p[m] - mx); p[m] = e; sl += e; }}
+    sl = simd_sum(sl);
+    if (lane == 0) red[sg] = sl;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const int d = t & 63;
+    const int pr = t >> 6;
+    float acc = 0.0f;
+    for (int m = m0 + pr; m < m1; m += 4)
+        acc += p[m - m0] * float(cv[{_ix('LI', 'h', 'm', 'd')}]);
+    part[pr * 64 + d] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (t < 64) {{
+        acc_out[{_ix('0', 'h', 'c', 't')}] = part[t] + part[64 + t] + part[128 + t] + part[192 + t];
+    }}
+    if (t == 0) {{
+        float sm = 0.0f;
+        for (int j = 0; j < 8; ++j) sm += red[j];
+        ml[{_ix('0', 'h', 'c', '0')}] = mx;
+        ml[{_ix('0', 'h', 'c', '1')}] = sm;
+    }}
+"""
+
+_XB_SRC = f"""
+    // split cross-attention, pass 2: one threadgroup (64 threads) per head combines the chunks
+    const int h = int(tg.x);
+    const int t = int(tid.x);
+    float M = -INFINITY;
+    for (int c = 0; c < NSPLIT; ++c) M = max(M, ml[{_ix('0', 'h', 'c', '0')}]);
+    float num = 0.0f, den = 0.0f;
+    for (int c = 0; c < NSPLIT; ++c) {{
+        const float w = exp(ml[{_ix('0', 'h', 'c', '0')}] - M);
+        num += w * acc_in[{_ix('0', 'h', 'c', 't')}];
+        den += w * ml[{_ix('0', 'h', 'c', '1')}];
+    }}
+    o[{_ix('0', 'h', '0', 't')}] = half(num / den);
+"""
+
+
+def metal_xattn_split(t_keys: int, scale: float, li: int):
+    """(pass 1, pass 2) kernels of the split cross-attention for one layer."""
+    key = ("split", t_keys, li)
+    if key in _XATTN_KERNELS:
+        return _XATTN_KERNELS[key], _XATTN_KERNELS[key + ("b",)]
+    from coreai.authoring import MetalParameter
+    from coreai_torch import TorchMetalKernel
+
+    chunk = -(-t_keys // XSPLIT)
+
+    def ref_a(q: torch.Tensor, ck: torch.Tensor, cv: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        H = q.shape[1]
+        s_ = torch.matmul(q.float(), ck[li:li + 1].float().transpose(-1, -2)) * scale           # [1,H,1,T]
+        s_ = torch.nn.functional.pad(s_, (0, chunk * XSPLIT - t_keys), value=float("-inf")).view(1, H, XSPLIT, chunk)
+        mx = s_.amax(-1)
+        e = torch.exp(s_ - mx.unsqueeze(-1))
+        v = torch.nn.functional.pad(cv[li:li + 1].float(), (0, 0, 0, chunk * XSPLIT - t_keys)).view(1, H, XSPLIT, chunk, -1)
+        acc = (e.unsqueeze(-1) * v).sum(-2)
+        return torch.stack([mx, e.sum(-1)], -1), acc
+
+    def ref_b(ml: torch.Tensor, acc_in: torch.Tensor) -> torch.Tensor:
+        M = ml[..., 0].amax(-1, keepdim=True)
+        w = torch.exp(ml[..., 0] - M)
+        num = (w.unsqueeze(-1) * acc_in).sum(2, keepdim=True)
+        den = (w * ml[..., 1]).sum(-1, keepdim=True).unsqueeze(-1)
+        return (num / den).to(torch.float16)
+
+    mp = [MetalParameter("tg", "uint3", "threadgroup_position_in_grid"),
+          MetalParameter("tid", "uint3", "thread_position_in_threadgroup")]
+    sub = lambda src: (src.replace("TKEYS", str(t_keys)).replace("CHUNK", str(chunk)).replace("NSPLIT", str(XSPLIT))
+                       .replace("SCALE", f"{scale:.9g}f").replace("LI", str(li)))
+    a = TorchMetalKernel(name=f"whisper_xa_t{t_keys}_l{li}", input_names=["q", "ck", "cv"],
+                         result_names=["ml", "acc_out"], src=sub(_XA_SRC), torch_defn=ref_a, metal_params=mp)
+    b = TorchMetalKernel(name=f"whisper_xb_t{t_keys}_l{li}", input_names=["ml", "acc_in"],
+                         result_names=["o"], src=sub(_XB_SRC), torch_defn=ref_b, metal_params=mp)
+    _XATTN_KERNELS[key], _XATTN_KERNELS[key + ("b",)] = a, b
+    return a, b
+
+
+
+
+
+def metal_xattn_kernel(t_keys: int, scale: float, li: int):
+    """Decode cross-attention for one layer: softmax(q.K^T * scale) @ V over the layer's
+    [T, D] rows of the [L, H, T, D] cross K/V (no slicing of the cross tensors)."""
+    key = (t_keys, li)
+    if key in _XATTN_KERNELS:
+        return _XATTN_KERNELS[key]
+    from coreai.authoring import MetalParameter
+    from coreai_torch import TorchMetalKernel
+
+    def ref(q: torch.Tensor, ck: torch.Tensor, cv: torch.Tensor) -> torch.Tensor:
+        w = torch.softmax(torch.matmul(q.float(), ck[li:li + 1].float().transpose(-1, -2)) * scale, dim=-1)
+        return torch.matmul(w, cv[li:li + 1].float()).to(q.dtype)
+
+    src = _XATTN_SRC.replace("TKEYS", str(t_keys)).replace("SCALE", f"{scale:.9g}f").replace("LI", str(li))
+    k = TorchMetalKernel(
+        name=f"whisper_xattn_t{t_keys}_l{li}", input_names=["q", "ck", "cv"], result_names=["o"], src=src,
+        torch_defn=ref,
+        metal_params=[MetalParameter("tg", "uint3", "threadgroup_position_in_grid"),
+                      MetalParameter("tid", "uint3", "thread_position_in_threadgroup")])
+    _XATTN_KERNELS[key] = k
+    return k
+
+
 _ATTN_KERNELS: dict = {}
 import os as _os
 _EXPERIMENT = _os.environ.get("WHISPER_LOOP_EXPERIMENT", "")   # microbenchmarks only
@@ -479,13 +660,28 @@ class WhisperDecodeLoop4(WhisperDecodeLoop):
     the next one up when a pass ends at the limit without <|endoftext|>)."""
 
     def __init__(self, model, max_cache: int, eot: int, t_enc: int, prompt: int = 0,
-                 attn: str = "split", softmax32: bool = True):
+                 attn: str = "split", softmax32: bool = True, xattn: str = "sdpa"):
         super().__init__(model, max_cache, eot, t_enc, prompt)
         self.attn, self.softmax32 = attn, softmax32
         # custom kernels are built outside the traced forward (one per layer: the layer
         # index and scale are baked into the source)
         self._kerns = [metal_attn_kernel(max_cache, self.D ** -0.5, li) for li in range(self.L)] \
             if attn == "metal" else []
+        self.xattn = xattn
+        self._xkerns = [metal_xattn_kernel(t_enc, self.D ** -0.5, li) for li in range(self.L)] \
+            if self.xattn == "metal" else []
+        self._xsplit = [metal_xattn_split(t_enc, self.D ** -0.5, li) for li in range(self.L)] \
+            if self.xattn == "split" else []
+        if self._xsplit:
+            self.register_buffer("xa_grid", torch.tensor([256 * self.H * XSPLIT, 1, 1], dtype=torch.uint32))
+            self.register_buffer("xa_tg", torch.tensor([256, 1, 1], dtype=torch.uint32))
+            self.register_buffer("xa_ml", torch.tensor([1, self.H, XSPLIT, 2], dtype=torch.uint32))
+            self.register_buffer("xa_acc", torch.tensor([1, self.H, XSPLIT, self.D], dtype=torch.uint32))
+            self.register_buffer("xb_grid", torch.tensor([64 * self.H, 1, 1], dtype=torch.uint32))
+            self.register_buffer("xb_tg", torch.tensor([64, 1, 1], dtype=torch.uint32))
+        if self._xkerns:
+            self.register_buffer("x_grid", torch.tensor([1024 * self.H, 1, 1], dtype=torch.uint32))
+            self.register_buffer("x_tg", torch.tensor([1024, 1, 1], dtype=torch.uint32))
         if attn == "metal":
             assert max_cache < 256 and self.D == 64
             self.register_buffer("k_grid", torch.tensor([256 * self.H, 1, 1], dtype=torch.uint32))
@@ -531,6 +727,12 @@ class WhisperDecodeLoop4(WhisperDecodeLoop):
                 q = self.cq[li](self.ln2[li](x)).view(1, H, 1, D)
                 if _EXPERIMENT == "nocross":
                     o = q
+                elif self._xsplit:
+                    ka, kb = self._xsplit[li]
+                    ml, acc = ka.torch_custom_op(q, cross_k, cross_v, self.xa_grid, self.xa_tg, self.xa_ml, self.xa_acc)
+                    o = kb.torch_custom_op(ml, acc, self.xb_grid, self.xb_tg, self.k_shape)
+                elif self._xkerns:
+                    o = self._xkerns[li].torch_custom_op(q, cross_k, cross_v, self.x_grid, self.x_tg, self.k_shape)
                 else:
                     o = F.scaled_dot_product_attention(q, cross_k[li:li + 1], cross_v[li:li + 1], scale=scale)
                 x = x + self.co[li](o.view(1, hidden))

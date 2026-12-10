@@ -606,20 +606,20 @@
         "su"
       ],
       "params": "244M",
-      "convertedSizeMB": 634,
+      "convertedSizeMB": 414,
       "singlePassWindowSeconds": 30,
       "accuracy": 4,
-      "speed": 5,
+      "speed": 9,
       "shortDescription": "Balanced Whisper; better accuracy than base, still reasonably fast (~0.55s). Multilingual.",
       "wer": 9.8,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v4 --attn metal --xattn split --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels), the step's self-attention as one custom Metal kernel per layer that reads the valid cache rows in place, and cross-attention as two custom Metal kernels per layer (8 key chunks per head, then a combine). Warm pass on GPU, M5 Pro: 59 ms for a 10 s clip, 91 ms for 25.7 s (mlx-whisper 0.4.3, whisper-small-mlx-4bit, no timestamps, greedy: 71 / 103 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 44/49 clips in 14 languages (0.x palette4: 24/49). Peak footprint 0.49 GB. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-small",
         "revision": "main",
-        "assetName": "whisper-small-palette4.aimodel"
+        "assetName": "whisper-small-v2.aimodel"
       }
     },
     {
@@ -856,20 +856,20 @@
         "su"
       ],
       "params": "769M",
-      "convertedSizeMB": 1897,
+      "convertedSizeMB": 1198,
       "singlePassWindowSeconds": 30,
       "accuracy": 4,
-      "speed": 5,
+      "speed": 7,
       "shortDescription": "High-capacity Whisper; deep 24-layer decoder is slower (~1.5s). Multilingual.",
       "wer": 8.6,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v4 --attn metal --xattn split --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels), the step's self-attention as one custom Metal kernel per layer that reads the valid cache rows in place, and cross-attention as two custom Metal kernels per layer (8 key chunks per head, then a combine). Warm pass on GPU, M5 Pro: 142 ms for a 10 s clip, 232 ms for 25.7 s (mlx-whisper 0.4.3, whisper-medium-mlx-4bit, no timestamps, greedy: 170 / 257 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 49/49 clips in 14 languages (0.x palette4: 27/49). Peak footprint 0.88 GB. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-medium",
         "revision": "main",
-        "assetName": "whisper-medium-palette4.aimodel"
+        "assetName": "whisper-medium-v2.aimodel"
       }
     },
     {
@@ -981,20 +981,20 @@
         "su"
       ],
       "params": "1.55B",
-      "convertedSizeMB": 3773,
+      "convertedSizeMB": 2357,
       "singlePassWindowSeconds": 30,
       "accuracy": 5,
-      "speed": 3,
+      "speed": 7,
       "shortDescription": "Flagship Whisper (128-mel, 32-layer decoder); most robust, slowest (~2.5s). Strong multilingual.",
       "wer": 7.44,
       "license": "MIT",
       "excludeFromDownloads": false,
-      "notes": "Published (palette4) to Hugging Face. English path verified end-to-end; `languages` reflects Whisper's multilingual capability (non-English priming is implemented but not yet benchmarked).",
+      "notes": "v2 asset (convert/whisper --graph v4 --attn metal --xattn split --dec-quantize int8-b32): fp16 encoder that also computes every decoder layer's cross-attention K/V once; the whole greedy decode is ONE dispatch (an in-graph while loop that the GPU iterates, the forced prompt prefilled in one parallel pass) with int8 decoder weights (one scale per 32 input channels), the step's self-attention as one custom Metal kernel per layer that reads the valid cache rows in place, and cross-attention as two custom Metal kernels per layer (8 key chunks per head, then a combine). Warm pass on GPU, M5 Pro: 259 ms for a 10 s clip, 410 ms for 25.7 s (mlx-whisper 0.4.3, whisper-large-v3-mlx-4bit, no timestamps, greedy: 303 / 427 ms). Text-identical to transformers fp32 greedy (same prompt and stop rule) on 47/49 clips in 14 languages (0.x palette4: 31/49). Peak footprint 1.42 GB. convertedSizeMB is measured (du -sm).",
       "download": {
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-whisper-large-v3",
         "revision": "main",
-        "assetName": "whisper-large-v3-palette4.aimodel"
+        "assetName": "whisper-large-v3-v2.aimodel"
       }
     },
     {
