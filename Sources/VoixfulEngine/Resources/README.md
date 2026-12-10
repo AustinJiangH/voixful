@@ -19,7 +19,7 @@ catalog; nothing is hard-coded.
 
 `id` (stable slug) · `displayName` · `backend` (must equal a `ModelBackend`
 rawValue: `nemotron` \| `parakeet` \| `cohere` \| `granite` \| `canary` \|
-`whisper` \| `qwen3` \| `turboctc` \| `granite5` \| `cohere2`) · `architecture` · `upstreamRepo` (attribution) · `streaming` (bool) ·
+`whisper` \| `qwen3` \| `turboctc` \| `granite5` \| `cohere2`) · `architecture` · `upstreamRepo` (attribution) · `releaseDate` (`YYYY-MM-DD`, the day the upstream model was first published — the creation date of `upstreamRepo` on Hugging Face; exposed as `releaseDateValue: Date?`) · `streaming` (bool) ·
 `languages` (BCP-47 codes) · `params` (e.g. `"0.6B"`) · `convertedSizeMB` (int,
 the shipped `.aimodel` size on disk — the `<id>-v2.aimodel` build, or palette4 for the gated Cohere Transcribe 03-2026) · `singlePassWindowSeconds` (number, or
 `null` for a native-streaming backend) · `accuracy` (0–10 int) · `speed` (0–10
