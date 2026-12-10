@@ -65,6 +65,14 @@ final class BackendClassifyTests: XCTestCase {
             .canary)
     }
 
+    func testCanaryV2ByLoopEntrypoint() {
+        XCTAssertEqual(
+            ModelBackend.classify(fns(
+                ["encode_1000", "encode_4000", "prefill_cq_1000", "prefill_cq_4000", "prefill_cqfmt_160",
+                 "prefill_cqfmt_320", "decode_cq"])),
+            .canary)
+    }
+
     func testGraniteByEditEntrypoint() {
         XCTAssertEqual(
             ModelBackend.classify(fns(["encode_200", "encode_400", "edit_40_64", "edit_80_96"])),
