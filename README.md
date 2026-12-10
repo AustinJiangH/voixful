@@ -313,7 +313,7 @@ slower than the v2 builds. Each `convert/<model>/README.md` has the per-model nu
 
 Same Mac (M5 Pro, 64 GB), same clips, both on the GPU, model kept loaded. Median
 of 10 warm runs after 2 discarded; time is one full transcription pass, in
-milliseconds. Measured 2026-12-09 with Voixful 0.6.0 and mlx-audio 0.6.10.
+milliseconds. Measured 2026-12-09 with Voixful 0.7.0 and mlx-audio 0.6.10.
 
 | Model | Clip | Voixful (Core AI) | MLX | Voixful is |
 |---|---|---|---|---|
