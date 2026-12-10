@@ -57,6 +57,41 @@ window's wrapper, so the multi-window asset carries one copy of each weight set.
 After palettization, a full-pipeline transcript self-check runs in pure torch
 **before** the (slow) export and aborts on quality collapse.
 
+## v2 graphs (`--graph v2`, `granite_convert/fast.py`)
+
+```sh
+python -m granite_convert.convert --graph v2 --quantize int8-b32 \
+    --windows 200,400,600,800,1000,1200,1400,1600 \
+    --output ~/repos/voixful-models/2026-12/granite-speech-4.1-2b-nar-v2.aimodel
+```
+
+Same two-function contract. fp16 activations and int8 weights (one scale per 32 input
+channels) on every Linear of both functions (`out_mid`, 348 wide, stays fp16).
+Encoder: q/kv fused, block attention as one composite SDPA over `[blocks, H, 200, D]` with
+Shaw's q·rel term as the additive mask, 1x1 up/down convs as Linears, BatchNorm folded into
+the depthwise conv, the 0.5 FFN factor folded into `down_proj`; the projector is upstream's.
+Editor: composite `rms_norm` and SDPA (grouped-query inside; NOTE the composite takes a
+BOOLEAN mask), fused q/k/v and gate/up, `residual_multiplier` folded into `o_proj` /
+`down_proj`, RoPE cos/sin precomputed per function, lm_head on the text segment only.
+Each window gets edit functions for text buckets 64 / 128 / its maximum (`text_buckets` in
+`granite.json`; the engine picks the smallest that holds the slotted hypothesis; older
+assets list one bucket and keep working).
+
+Measured (M5 Pro, idle GPU, warm median of 10 after 2, FLEURS en_us rows 110 / 300 = 10.0 /
+25.7 s; mlx-audio 0.6.10 in the same session):
+
+| asset | 10.0 s | 25.7 s | parity | size | peak footprint | cold load |
+|---|---|---|---|---|---|---|
+| palette4 (0.x) | 358.5 ms | 633.9 ms | 8/31 | 1131 MB | 8.83 GB | 10.9 s |
+| v2 int8-b32, one bucket per window | 70.7 | 152.9 | | 2881 MB | 1.38 GB | 26 s |
+| v2 int8-b32, buckets 64 / 128 / max | **68.5** | **133.3** | 26/31 | 2888 MB | 2.56 GB | 33 s |
+| MLX bf16 / 5-bit | 72.4 / 70.6 | 151.3 / 150.3 | | | | |
+
+Split (10.0 / 25.7 s): encode 37 / 77 ms, edit 32 / 58 ms. Parity = text-identical to the
+upstream fp32 `transcribe` on 23 English + 8 de/fr/es/pt FLEURS clips; v2 misses: `pro` ->
+`proct`, `tognet` -> `toget`, `kowlloon` -> `kowloon`, `bieber` -> `biber`, one comma.
+Converting needs ~15 min of CPU (to_coreai + save 360 s for 28 functions).
+
 ## License
 
 - Conversion code → Apache-2.0 (repo root `LICENSE` / `NOTICE`).

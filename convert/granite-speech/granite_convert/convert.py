@@ -45,6 +45,9 @@ DEFAULT_OUTPUT = "./granite-nar.aimodel"
 DEFAULT_WINDOWS = {200: 64, 400: 96, 800: 160, 1600: 320}
 
 
+TEXT_BUCKETS = (64, 128)   # v2: smaller edit lengths offered below each window's maximum
+
+
 def _bucket_for(w: int) -> int:
     return DEFAULT_WINDOWS.get(w, max(64, w // 5))
 
@@ -129,8 +132,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="granite-convert")
     parser.add_argument("--output", default=DEFAULT_OUTPUT)
     parser.add_argument("--windows", default=",".join(str(w) for w in DEFAULT_WINDOWS))
-    parser.add_argument("--quantize", choices=["none", "palette4", "palette6"], default="none")
+    parser.add_argument("--quantize", choices=["none", "palette4", "palette6", "int8-b32"], default="none")
     parser.add_argument("--check-wav", default=None, help="post-palettize transcript self-check")
+    parser.add_argument("--graph", choices=["v1", "v2"], default="v1",
+                        help="v2: fast.py (fp16 activations, fused projections, composite SDPA / "
+                             "rms_norm, BatchNorm folded); use with --quantize int8-b32")
     args = parser.parse_args(argv)
     output_path = Path(args.output)
     windows = sorted({int(w) for w in args.windows.split(",")})
@@ -141,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = model.config
     blank = cfg.blank_token_id
     largest = windows[-1]
+    if args.graph == "v2":
+        return _convert_v2(args, processor, model, windows, output_path)
 
     # Build the largest-window wrappers, palettize ONCE, graft everywhere.
     enc_big = GraniteEncoderForCoreAI(model, largest).eval()
@@ -225,6 +233,74 @@ def main(argv: list[str] | None = None) -> int:
     )
     _dump_token_table(processor, output_path, cfg.text_config.vocab_size)
     print(f"Wrote {output_path} (quantize={args.quantize}) + granite.json + tokens.json")
+    return 0
+
+
+def _convert_v2(args, processor, model, windows, output_path: Path) -> int:
+    import time
+
+    from .fast import (FastGraniteEditForCoreAI, FastGraniteEncodeForCoreAI, FastGraniteEncoder, FastGraniteLM,
+                       externalize_specs, quantize_int8_b32)
+
+    assert args.quantize in ("none", "int8-b32"), "--graph v2 takes --quantize none|int8-b32"
+    if output_path.exists():
+        raise SystemExit(f"{output_path} exists — write to a new path (a stale coreai-cache entry decodes garbage)")
+    cfg = model.config
+    blank = cfg.blank_token_id
+    enc = FastGraniteEncoder(model).eval().half()
+    lm = FastGraniteLM(model).eval().half()
+    largest = windows[-1]
+    a_big, u_big = largest // 5, _bucket_for(largest)
+    if args.quantize == "int8-b32":
+        t0 = time.time()
+        enc = quantize_int8_b32(enc, (torch.zeros(1, largest, 160),))
+        edit = FastGraniteEditForCoreAI(lm, a_big, u_big)
+        edit = quantize_int8_b32(edit, (torch.zeros(1, a_big, 2048, dtype=torch.float16),
+                                        torch.zeros(1, u_big, dtype=torch.int32), torch.ones(1, a_big + u_big)))
+        lm = edit.lm
+        print(f"int8-b32 encoder + LLM Linears {time.time() - t0:.0f}s")
+    if args.check_wav:
+        enc_w = FastGraniteEncodeForCoreAI(enc, largest).eval()
+        text = _self_check(enc_w, FastGraniteEditForCoreAI(lm, a_big, u_big), args.check_wav, blank,
+                           cfg.min_edit_sequence_length, processor)
+        print(f"v2 self-check transcript: {text!r}")
+    converter = coreai_torch.TorchConverter()
+    specs = externalize_specs()
+    manifest_windows = []
+    for w in windows:
+        a, u_max = w // 5, _bucket_for(w)
+        ex_audio = (torch.zeros(1, w * SAMPLES_PER_FRAME),)
+        converter.add_pytorch_module(
+            FastGraniteEncodeForCoreAI(enc, w).eval(),
+            export_fn=lambda m, ex=ex_audio: torch.export.export(m, args=ex).run_decompositions(
+                coreai_torch.get_decomp_table()),
+            input_names=["audio"], output_names=["audio_embeds", "ctc_ids"], entrypoint_name=f"encode_{w}")
+        # several text buckets per window: the edit pass costs ~linearly in A + U and a
+        # hypothesis rarely needs the window's maximum (2 * tokens + 1 slots)
+        buckets = sorted({b for b in TEXT_BUCKETS if b < u_max} | {u_max})
+        for u in buckets:
+            ex_edit = (torch.zeros(1, a, 2048, dtype=torch.float16), torch.zeros(1, u, dtype=torch.int32),
+                       torch.ones(1, a + u))
+            converter.add_pytorch_module(
+                FastGraniteEditForCoreAI(lm, a, u).eval(),
+                export_fn=lambda m, ex=ex_edit: torch.export.export(m, args=ex).run_decompositions(
+                    coreai_torch.get_decomp_table()),
+                externalize_modules=specs,
+                input_names=["audio_embeds", "text_ids", "attn_mask"], output_names=["ids"],
+                entrypoint_name=f"edit_{a}_{u}")
+        print(f"staged encode_{w} + edit_{a}_{buckets}")
+        manifest_windows.append({"frames": w, "audio_len": a, "text_bucket": u_max, "text_buckets": buckets})
+    t0 = time.time()
+    prog = converter.to_coreai()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    prog.save_asset(output_path)
+    print(f"to_coreai + save {time.time() - t0:.0f}s")
+    (output_path / "granite.json").write_text(json.dumps({
+        "format": 1, "model_id": MODEL_ID, "blank_id": blank,
+        "min_edit_sequence_length": cfg.min_edit_sequence_length, "windows": manifest_windows,
+        "graph": "v2", "quantize": args.quantize}, indent=1))
+    _dump_token_table(processor, output_path, cfg.text_config.vocab_size)
+    print(f"Wrote {output_path} (v2, quantize={args.quantize}) + granite.json + tokens.json")
     return 0
 
 

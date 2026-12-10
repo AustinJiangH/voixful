@@ -11,7 +11,8 @@
 // Host glue between them (microseconds, pure Swift):
 //   1. CTC-collapse ctc_ids (unique-consecutive, drop blank) -> hypothesis
 //   2. interleave insertion slots: [blank, t1, blank, t2, ..., blank]
-//      (min length from granite.json), pad to the window's text bucket with
+//      (min length from granite.json), pad to the smallest of the window's text
+//      buckets that fits (v2 assets offer several, `text_buckets`) with
 //      blank + a zeroed attention mask (masked keys are invisible to real
 //      positions -> bucket padding is parity-exact)
 //   3. CTC-collapse the LLM's output ids -> final tokens -> byte-level BPE
@@ -37,9 +38,15 @@ public actor GraniteNAREngine {
     struct Window {
         let frames: Int      // encoder frames (50 Hz); samples = frames * 320
         let audioLen: Int    // frames / 5 (10 Hz LLM audio tokens)
-        let textBucket: Int  // static text-id slot count of the paired edit fn
+        let textBucket: Int  // the window's largest text-id slot count (edit_<A>_<U>)
+        /// Every edit bucket for this window, ascending (v2 assets list several in
+        /// `text_buckets`; older assets have just `textBucket`).
+        let textBuckets: [Int]
         var encodeName: String { "encode_\(frames)" }
-        var editName: String { "edit_\(audioLen)_\(textBucket)" }
+        var editName: String { editName(bucket: textBucket) }
+        func editName(bucket: Int) -> String { "edit_\(audioLen)_\(bucket)" }
+        /// The smallest bucket that holds `editLen` slots (the largest otherwise).
+        func bucket(for editLen: Int) -> Int { textBuckets.first(where: { $0 >= editLen }) ?? textBucket }
     }
 
     private let windows: [Window]  // ascending by frames
@@ -71,7 +78,8 @@ public actor GraniteNAREngine {
         self.windows = windowList.compactMap { w in
             guard let f = w["frames"] as? Int, let a = w["audio_len"] as? Int,
                   let u = w["text_bucket"] as? Int else { return nil }
-            return Window(frames: f, audioLen: a, textBucket: u)
+            let buckets = ((w["text_buckets"] as? [Int]) ?? [u]).filter { $0 <= u }.sorted()
+            return Window(frames: f, audioLen: a, textBucket: u, textBuckets: buckets.contains(u) ? buckets : buckets + [u])
         }.sorted { $0.frames < $1.frames }
         guard !windows.isEmpty else {
             throw ASRError.modelLoadFailed("granite.json has no windows")
@@ -178,13 +186,14 @@ public actor GraniteNAREngine {
         if hypothesis.count > maxTokens { hypothesis.removeLast(hypothesis.count - maxTokens) }
         let editLen = max(2 * hypothesis.count + 1, minEditLength)
 
-        var textND = NDArray(shape: [1, window.textBucket], scalarType: .int32)
+        let bucket = window.bucket(for: editLen)
+        var textND = NDArray(shape: [1, bucket], scalarType: .int32)
         var textMV = textND.mutableView(as: Int32.self)
         textMV.withUnsafeMutablePointer { ptr, _, _ in
-            ptr.update(repeating: blankId, count: window.textBucket)
+            ptr.update(repeating: blankId, count: bucket)
             for (i, tok) in hypothesis.enumerated() { ptr[2 * i + 1] = tok }
         }
-        let maskLen = window.audioLen + window.textBucket
+        let maskLen = window.audioLen + bucket
         var maskND = NDArray(shape: [1, maskLen], scalarType: .float32)
         var maskMV = maskND.mutableView(as: Float.self)
         maskMV.withUnsafeMutablePointer { ptr, _, _ in
@@ -192,7 +201,7 @@ public actor GraniteNAREngine {
             for i in 0..<(window.audioLen + editLen) { ptr[i] = 1 }
         }
 
-        let edit = try await fn(window.editName)
+        let edit = try await fn(window.editName(bucket: bucket))
         var editOut = try await edit.run(
             inputs: ["audio_embeds": audioEmbeds, "text_ids": textND, "attn_mask": maskND],
             states: InferenceFunction.MutableViews())

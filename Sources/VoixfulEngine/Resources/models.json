@@ -235,7 +235,7 @@
         "pt"
       ],
       "params": "2.2B",
-      "convertedSizeMB": 1113,
+      "convertedSizeMB": 2888,
       "singlePassWindowSeconds": 32,
       "accuracy": 9,
       "speed": 7,
@@ -247,8 +247,9 @@
         "source": "huggingface",
         "repo": "AustinJiangH/voixful-granite-speech-4.1-2b-nar",
         "revision": "main",
-        "assetName": "granite-speech-4.1-2b-nar-palette4.aimodel"
-      }
+        "assetName": "granite-speech-4.1-2b-nar-v2.aimodel",
+      "notes": "v2 asset (convert/granite-speech --graph v2 --quantize int8-b32): fp16 activations and int8 weights (one scale per 32 input channels) in both functions. Encoder: fused projections, block attention as one composite SDPA with Shaw's relative-position term as the mask, 1x1 convs as Linears, BatchNorm folded. Editor: composite rms_norm and grouped-query SDPA, fused q/k/v and gate/up, residual multiplier folded, precomputed RoPE. Eight windows (4 s steps) with text buckets 64 / 128 / max per window. Warm pass on GPU, M5 Pro: 69 ms for a 10 s clip, 133 ms for 25.7 s (mlx-audio 0.6.10: bf16 72 / 151 ms, 5-bit 71 / 150 ms; palette4 asset 359 / 634 ms). Peak footprint 2.6 GB (palette4 8.8 GB). Text-identical to the upstream fp32 transcribe on 26/31 clips in en/de/fr/es/pt (palette4: 8/31). convertedSizeMB is measured (du -sm)."
+    }
     },
     {
       "id": "granite-speech-5.0-470m-turboctc",
