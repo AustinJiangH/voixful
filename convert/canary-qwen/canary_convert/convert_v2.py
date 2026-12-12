@@ -1,6 +1,6 @@
 """Canary-Qwen 2.5B -> `<id>-v2.aimodel` (fast_v2.py graphs; see the README "v2").
 
-  python -m canary_convert.convert_v2 --output ~/repos/voixful-models/2026-12/canary-qwen-2.5b-v2.aimodel
+  python -m canary_convert.convert_v2 --output ~/.cache/voixful/models/canary-qwen-2.5b-v2.aimodel
 """
 
 from __future__ import annotations

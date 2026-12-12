@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "downloadDir": "~/Library/Application Support/Voixful/Models",
+  "downloadDir": "~/.cache/voixful/models",
   "scoring": {
     "note": "accuracy and speed are DERIVED, not hand-picked. See Resources/README.md for the full rationale. accuracy buckets Open ASR Leaderboard mean WER (lower WER -> higher score); speed buckets native-streaming vs. full-context single-pass latency measured on M5 Pro (README 'Performance knobs & measured baselines').",
     "accuracyByWER": [

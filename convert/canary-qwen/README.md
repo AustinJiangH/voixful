@@ -63,7 +63,7 @@ transcript self-check runs in torch **before** the slow export.
 ```sh
 # venv: the NeMo 3.0 environment of convert/nemotron-streaming plus `peft sacrebleu jiwer`
 python -m canary_convert.convert_v2 --windows 1040,1600,2080,2640,3200,4000 \
-    --output ~/repos/voixful-models/2026-12/canary-qwen-2.5b-v2.aimodel      # ~3 min, 28 GB peak RSS
+    --output ~/.cache/voixful/models/canary-qwen-2.5b-v2.aimodel      # ~3 min, 28 GB peak RSS
 python -m canary_convert.parity_ref --clips <dir> --list <file> --out ref.json   # NeMo fp32 references
 ```
 

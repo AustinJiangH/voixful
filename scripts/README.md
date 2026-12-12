@@ -40,7 +40,7 @@ NAR, Canary-Qwen SALM). Builds release if needed, runs each present backend on
 ./scripts/verify-backends.sh [MODELS_DIR]
 ```
 
-`MODELS_DIR` defaults to `~/repos/voixful-models` and holds the palette4 assets,
+`MODELS_DIR` defaults to `~/.cache/voixful/models` and holds the palette4 assets,
 each self-contained (`pieces.txt` bundled inside the `.aimodel` dir):
 `nemotron-speech-streaming-en-0.6b-palette4.aimodel`,
 `parakeet-tdt-0.6b-v3-palette4.aimodel`,

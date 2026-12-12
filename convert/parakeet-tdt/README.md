@@ -48,9 +48,9 @@ python -m parakeet_convert.convert --quantize palette4 --output parakeet-tdt-0.6
 ```sh
 python -m parakeet_convert.convert --model-id nvidia/parakeet-tdt-0.6b-v2 \
     --quantize int8-b32 --fast-graph --dtype float16 \
-    --output ~/repos/voixful-models/2026-12/parakeet-tdt-0.6b-v2-v2.aimodel
+    --output ~/.cache/voixful/models/parakeet-tdt-0.6b-v2-v2.aimodel
 python -m parakeet_convert.dump_transducer --model-id nvidia/parakeet-tdt-0.6b-v2 \
-    --asset ~/repos/voixful-models/2026-12/parakeet-tdt-0.6b-v2-v2.aimodel --inside
+    --asset ~/.cache/voixful/models/parakeet-tdt-0.6b-v2-v2.aimodel --inside
 ```
 
 (same for `-v3`). Toolchain: coreai-torch 0.4.4, coreai-core 1.0.0, coreai-opt 0.5.0,

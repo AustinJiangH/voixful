@@ -26,7 +26,7 @@ final class ModelRegistryTests: XCTestCase {
         XCTAssertTrue(registry.downloadDir.hasPrefix("~"), "default dir is home-relative")
         let expanded = registry.downloadDirURL.path
         XCTAssertFalse(expanded.hasPrefix("~"), "downloadDirURL should expand ~")
-        XCTAssertTrue(expanded.contains("Voixful/Models"))
+        XCTAssertTrue(expanded.hasSuffix(".cache/voixful/models"))
     }
 
     /// Every `backend` is a valid `ModelBackend` rawValue.

@@ -121,12 +121,12 @@ uv pip install --pre "coreai-opt>=0.2.1"
 ```sh
 # v2 (everything in one asset directory; ~15 min Nano, ~35 min 2.0 on an M5 Pro)
 python -m cohere2_convert.convert --model nano --alignment-heads palette8 --decoder-companion --skip-check \
-    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-v2.aimodel
+    --output ~/.cache/voixful/models/cohere-transcribe-2.0-nano-v2.aimodel
 python -m cohere2_convert.convert --model 2.0 --alignment-heads palette8 --decoder-companion --skip-check \
-    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-v2.aimodel
+    --output ~/.cache/voixful/models/cohere-transcribe-2.0-v2.aimodel
 # the published 0.5.0 builds
 python -m cohere2_convert.convert --model nano --encoder-graph legacy --quantize palette8 \
-    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8.aimodel
+    --output ~/.cache/voixful/models/cohere-transcribe-2.0-nano-palette8.aimodel
 ```
 
 Options: `--windows 500,800,1200,1800,2600,3500` (default), `--encoder-graph fast|legacy`
@@ -253,9 +253,9 @@ EOS. Mel on the host is 1.6 / 3.2 ms (10 / 25.7 s).
 
 ```sh
 python -m cohere2_convert.decoder --model nano \
-    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8-dec16.aimodel/decoder.aimodel
+    --output ~/.cache/voixful/models/cohere-transcribe-2.0-nano-palette8-dec16.aimodel/decoder.aimodel
 python -m cohere2_convert.decoder --model 2.0 \
-    --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-palette8-dec16.aimodel/decoder.aimodel
+    --output ~/.cache/voixful/models/cohere-transcribe-2.0-palette8-dec16.aimodel/decoder.aimodel
 ```
 
 (`--unroll 4,8` for several K, `--dtype float32`.) The `-dec16` assets are the

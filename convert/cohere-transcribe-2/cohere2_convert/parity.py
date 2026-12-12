@@ -13,7 +13,7 @@ upstream transcript, and of both vs the human reference.
 Usage:
   python -m cohere2_convert.parity --model nano --torch            # wrappers vs HF
   python -m cohere2_convert.parity --model nano \\
-      --asset ~/repos/voixful-models/2026-12/<asset>.aimodel \\
+      --asset ~/.cache/voixful/models/<asset>.aimodel \\
       --voixful ../../.build/release/voixful [--compute ane:ane] [--mode clean]
 
 The upstream reference runs with dither 0 (NeMo's front end, which the Swift

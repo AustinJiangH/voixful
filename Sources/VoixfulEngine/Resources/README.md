@@ -11,7 +11,7 @@ catalog; nothing is hard-coded.
 | Field | Meaning |
 |---|---|
 | `schemaVersion` | Integer; bump on breaking schema changes. |
-| `downloadDir` | Default install directory for downloaded `.aimodel`s. `~` expands to the user's home (`ModelRegistry.downloadDirURL`). |
+| `downloadDir` | Default install directory for downloaded `.aimodel`s: `~/.cache/voixful/models`, one `<id>-v2.aimodel` folder per model. `~` expands to the user's home (`ModelRegistry.downloadDirURL`). |
 | `scoring` | The documented `accuracy` / `speed` bucketing (below), embedded so it travels with the data. |
 | `models` | Array of model entries. |
 

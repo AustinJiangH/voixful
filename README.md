@@ -37,16 +37,17 @@ swift build -c release
 
 # 2. Download a model from Hugging Face (858 MB; needs the `hf` CLI)
 hf download AustinJiangH/voixful-nemotron-speech-streaming-en-0.6b \
-  --local-dir models/nemotron-speech-streaming-en-0.6b-v2.aimodel
+  --local-dir ~/.cache/voixful/models/nemotron-speech-streaming-en-0.6b-v2.aimodel
 
 # 3. Dictate, or transcribe a file
-.build/release/voixful mic        --model models/nemotron-speech-streaming-en-0.6b-v2.aimodel
-.build/release/voixful transcribe clip.wav --model models/nemotron-speech-streaming-en-0.6b-v2.aimodel
+.build/release/voixful mic        --model ~/.cache/voixful/models/nemotron-speech-streaming-en-0.6b-v2.aimodel
+.build/release/voixful transcribe clip.wav --model ~/.cache/voixful/models/nemotron-speech-streaming-en-0.6b-v2.aimodel
 ```
 
 Each Hugging Face repo holds the contents of one `.aimodel` directory at its root, so
 download it into a folder whose name ends in `.aimodel` (the registry's asset name is
-`<model id>-v2.aimodel`). `voixful transcribe` detects the backend from
+`<model id>-v2.aimodel`). Models live in `~/.cache/voixful/models`, the registry's default
+folder (`ModelRegistry.downloadDirURL`). `voixful transcribe` detects the backend from
 the model; override with
 `--backend nemotron|parakeet|cohere|granite|canary|whisper|qwen3|turboctc|granite5|cohere2`
 if needed.
