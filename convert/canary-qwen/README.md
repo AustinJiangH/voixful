@@ -114,7 +114,6 @@ FLEURS `en_us` test clips (ids 1671, 1852, 1980, 1684, 1816, 1759, 1929, 1959, 1
 1973, 1907, 1782, 1958, 1729, 1898, 1702, 1865, 1708, 1856, 1858) + `fixtures/sample.wav`. The one
 miss (id 1782) writes "60 years" where upstream writes "sixty years"; every variant tried has it:
 v2 with four windows 22/23, ASR-only loop 22/23, blended q/v 22/23, fp16 encoder weights 21/23.
-Transcripts: `~/repos/voixful-models/parity-results/canary-qwen-2.5b.txt`.
 
 Windows 1040 / 1600 / 2080 / 2640 / 3200 / 4000 instead of 1000 / 2000 / 3000 / 4000: a 10.02 s clip
 no longer falls into the 20 s window (minimum stage times: prefill 42 -> 29 ms on 10 s, 55 -> 47 ms

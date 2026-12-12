@@ -284,8 +284,7 @@ slower than MLX 4-bit (both sizes) and 6-bit (1.7B; 0.6B on the 25.7 s clip). Si
 (int4: 676 / 1573), peak footprint 1.35 / 2.2 GB (int4 1.35 / 2.2), engine init 37 ms (functions
 load on the first pass: fresh specialization 3.2 / 7.0 s, int4 4.3 / 9.0 s). Load stress (MPSGraph
 `WhileOpHandler` rule): 10 fresh + 50 cached loads in a bench binary and in the `voixful` CLI, 0/240
-crashes. Transcripts of every clip any build gets wrong: `~/repos/voixful-models/parity-results/`.
-The int4 assets are kept outside `2026-12/` (`2026-12-int4-not-wired/`). `--hess-cache` stores the
+crashes. The int4 assets were not kept. `--hess-cache` stores the
 GPTQ calibration Hessians so int4 variants can be screened without recomputing them.
 
 Previous int4 recipe (not shipped any more):

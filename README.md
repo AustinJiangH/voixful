@@ -359,8 +359,7 @@ Accuracy beside the Qwen3-ASR and Nemotron rows. Qwen3-ASR rows re-measured 2026
 alternating A B A B over two rounds, with other apps holding the GPU at 80–98 % "Device Utilization"
 before every batch (so absolute numbers run high on both sides). Qwen3-ASR parity = clips text-identical
 to upstream `Qwen3ASRModel.transcribe` (fp32, CPU) on 49 FLEURS clips (22 English `en_us` test clips incl.
-the two timing clips, `fixtures/sample.wav`, 26 in 13 languages; ids in
-`voixful-models/parity-results/qwen3-asr-*.txt`):
+the two timing clips, `fixtures/sample.wav`, 26 in 13 languages):
 
 | Model | Voixful int8 v4 (shipped) | previous int8 v3 | Voixful int4 GPTQ (not shipped) | MLX 4-bit | MLX 6-bit | MLX 8-bit |
 |---|---|---|---|---|---|---|
