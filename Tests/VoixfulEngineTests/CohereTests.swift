@@ -11,8 +11,7 @@ final class CohereTests: XCTestCase {
     /// Write a temp pieces file (one piece per line, line index == token id) and
     /// return a tokenizer over it. Mirrors the real `cohere-pieces.txt` format.
     private func tokenizer(_ pieces: [String]) throws -> SentencePieceTokenizer {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cohere-pieces-\(UUID().uuidString).txt")
+        let url = scratchFile("cohere-pieces", ext: "txt")
         try pieces.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
         return try SentencePieceTokenizer(piecesURL: url)
     }

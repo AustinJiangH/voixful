@@ -105,8 +105,7 @@ final class WhisperTests: XCTestCase {
     /// Write a temp tokens.txt (one byte-unicode piece per line, line index ==
     /// id) and return a tokenizer over it. Mirrors the real bundled format.
     private func tokenizer(_ pieces: [String], specialStart: Int) throws -> WhisperTokenizer {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("whisper-tokens-\(UUID().uuidString).txt")
+        let url = scratchFile("whisper-tokens", ext: "txt")
         try pieces.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
         return try WhisperTokenizer(tokensURL: url, specialTokenStart: specialStart)
     }

@@ -7,11 +7,7 @@ import XCTest
 final class NemotronAssetConfigTests: XCTestCase {
 
     private func tempAsset() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("nemotron-cfg-\(UUID().uuidString).aimodel")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return dir
+        try scratchDirectory("nemotron-cfg", ext: "aimodel")
     }
 
     func testMissingSidecarIsEnglish() throws {

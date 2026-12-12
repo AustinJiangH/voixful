@@ -145,10 +145,9 @@ final class Cohere2AlignmentTests: XCTestCase {
     /// A 3-class head (a, b, blank) with each label peaking on chosen frames.
     private func syntheticAligner() -> Cohere2Aligner {
         // The tokenizer is unused by `align`; any real one would do — build a stub file.
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("c2-stub-\(UUID()).json")
+        let url = scratchFile("c2-stub", ext: "json")
         let json = #"{"model":{"type":"BPE","vocab":{"<unk>":0,"a":1,"b":2,"▁":3},"merges":[]}}"#
         try! json.write(to: url, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: url) }
         let tok = try! Cohere2AlignmentTokenizer(url: url)
         return Cohere2Aligner(config: .init(blankId: 3, vocabSize: 4), tokenizer: tok)
     }
