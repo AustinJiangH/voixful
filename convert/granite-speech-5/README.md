@@ -134,7 +134,7 @@ Next speed levers (not done): an unrolled `step_granite5_x4` (Cohere's
 
 ```sh
 python -m granite5_convert.convert --graph v2 \
-    --output ~/repos/voixful-models/2026-12/granite-speech-5.0-2b-v2.aimodel
+    --output ~/.cache/voixful/models/granite-speech-5.0-2b-v2.aimodel
 ```
 
 `granite5_convert/fast.py`. Two functions per window (F = 400 / 1000 / 1800 encoder frames):

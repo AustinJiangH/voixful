@@ -146,7 +146,7 @@ from `fixtures/`. Point the tests at a directory holding the palette4 assets via
 the `VOIXFUL_TEST_MODELS_DIR` env var:
 
 ```bash
-VOIXFUL_TEST_MODELS_DIR=~/repos/voixful-models swift test --filter BackendIntegration
+VOIXFUL_TEST_MODELS_DIR=~/.cache/voixful/models swift test --filter BackendIntegration
 ```
 
 The directory should contain `nemotron-speech-streaming-en-0.6b-palette4.aimodel`,

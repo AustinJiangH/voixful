@@ -55,7 +55,7 @@ pipeline found `coreai_torch` mis-converts `F.scaled_dot_product_attention`.
 
 ```sh
 python -m whisper_convert.convert --model-id openai/whisper-large-v3-turbo --graph v2 \
-    --dec-quantize int8-b32 --output ~/repos/voixful-models/2026-12/whisper-large-v3-turbo-v2.aimodel
+    --dec-quantize int8-b32 --output ~/.cache/voixful/models/whisper-large-v3-turbo-v2.aimodel
 ```
 
 Toolchain: coreai-torch 0.4.4, coreai-core 1.0.0, coreai-opt 0.5.0, torch 2.13,
@@ -109,7 +109,7 @@ attention instead of SDPA (slower), a single-argmax greedy rule, `MPSGRAPH_*` /
 
 ```sh
 python -m whisper_convert.convert --model-id openai/whisper-base --graph v3 \
-    --dec-quantize int8-b32 --output ~/repos/voixful-models/2026-12/whisper-base-v2.aimodel
+    --dec-quantize int8-b32 --output ~/.cache/voixful/models/whisper-base-v2.aimodel
 ```
 
 Two functions: `whisper_encode_kv` (as in v2) and
@@ -161,7 +161,7 @@ parity, +4 ms).
 
 ```sh
 python -m whisper_convert.convert --model-id openai/whisper-medium --graph v4 --attn metal --xattn split \
-    --dec-quantize int8-b32 --output ~/repos/voixful-models/2026-12/whisper-medium-v2.aimodel
+    --dec-quantize int8-b32 --output ~/.cache/voixful/models/whisper-medium-v2.aimodel
 ```
 
 Same two functions and engine path as v3 (`whisper_encode_kv` + `whisper_decode_loop`, M = 224);

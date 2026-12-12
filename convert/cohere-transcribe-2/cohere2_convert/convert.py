@@ -12,7 +12,7 @@ float32) so the host mel is bit-for-bit the processor's.
 
 Usage:
   python -m cohere2_convert.convert --model nano \\
-      --output ~/repos/voixful-models/2026-12/cohere-transcribe-2.0-nano-palette8.aimodel \\
+      --output ~/.cache/voixful/models/cohere-transcribe-2.0-nano-palette8.aimodel \\
       [--windows 800,1600,3500] [--quantize none|palette4|palette6|palette8 (default palette8)] \\
       [--decoder-quantize same|none|palette4|palette6|palette8] [--check-wav a.wav ...]
 """

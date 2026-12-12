@@ -6,7 +6,7 @@
 # Usage:
 #   scripts/verify-backends.sh [MODELS_DIR]
 #
-# MODELS_DIR (default: ~/repos/voixful-models) holds the assets: the shipped
+# MODELS_DIR (default: ~/.cache/voixful/models) holds the assets: the shipped
 # <id>-v2.aimodel builds and, where still kept, the older 0.x palette4 builds. Each is
 # self-contained (pieces.txt bundled inside the .aimodel dir). Any backend whose
 # asset is missing is SKIPPED (not failed), so a partial model set still passes:
@@ -32,7 +32,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-Q="${1:-$HOME/repos/voixful-models}"
+Q="${1:-$HOME/.cache/voixful/models}"
 NEMOTRON="nemotron-speech-streaming-en-0.6b-palette4.aimodel"
 NEMOTRON35="nemotron-3.5-asr-streaming-0.6b-palette4.aimodel"
 PARAKEET="parakeet-tdt-0.6b-v3-palette4.aimodel"

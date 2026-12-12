@@ -52,7 +52,7 @@ fp32 upstream reference before the (slower) export.
 
 ```sh
 python -m turboctc_convert.convert --graph v2 --quantize int8-b32 --windows 256,512,1024,1536 \
-    --output ~/repos/voixful-models/2026-12/granite-speech-5.0-470m-turboctc-v2.aimodel
+    --output ~/.cache/voixful/models/granite-speech-5.0-470m-turboctc-v2.aimodel
 ```
 
 Same `ctc_<F>` contract and fp32 in-graph front-end; the conformer is rebuilt for the GPU:

@@ -64,7 +64,7 @@ After palettization, a full-pipeline transcript self-check runs in pure torch
 ```sh
 python -m granite_convert.convert --graph v2 --quantize int8-b32 \
     --windows 200,400,600,800,1000,1200,1400,1600 \
-    --output ~/repos/voixful-models/2026-12/granite-speech-4.1-2b-nar-v2.aimodel
+    --output ~/.cache/voixful/models/granite-speech-4.1-2b-nar-v2.aimodel
 ```
 
 Same two-function contract. fp16 activations and int8 weights (one scale per 32 input

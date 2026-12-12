@@ -14,7 +14,7 @@ ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
 fail() { printf '  \033[1;31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
 # Model assets live outside the repo (large). Override with $VOIXFUL_MODELS_DIR.
-MODELS_DIR="${VOIXFUL_MODELS_DIR:-$HOME/repos/voixful-models}"
+MODELS_DIR="${VOIXFUL_MODELS_DIR:-$HOME/.cache/voixful/models}"
 
 step "1/4  Prerequisites"
 command -v swiftc >/dev/null || fail "swiftc not on PATH — install Xcode 27 beta"

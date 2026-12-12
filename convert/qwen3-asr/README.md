@@ -87,12 +87,12 @@ published checkpoints.
 ```sh
 # 0.6B (the default --model)
 python -m qwen3_asr_convert.convert \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-palette4.aimodel \
+    --output ~/.cache/voixful/models/qwen3-asr-0.6b-palette4.aimodel \
     --quantize palette4 --check-wav ../../fixtures/sample.wav
 
 # 1.7B
 python -m qwen3_asr_convert.convert --model Qwen/Qwen3-ASR-1.7B \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-palette4.aimodel \
+    --output ~/.cache/voixful/models/qwen3-asr-1.7b-palette4.aimodel \
     --quantize palette4
 ```
 
@@ -179,7 +179,7 @@ next speed lever and would need matching exporter + engine work.
 
 ```sh
 python -m qwen3_asr_convert.convert --graph v2 --model Qwen/Qwen3-ASR-0.6B \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+    --output ~/.cache/voixful/models/qwen3-asr-0.6b-v2.aimodel
 ```
 
 `qwen3_asr_convert/fast.py`; windows 1200 / 2000 / 3000 mel frames (12 / 20 / 30 s):
@@ -257,10 +257,10 @@ build minus one):
 
 ```sh
 python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-0.6B --windows 1200,2000,3000 \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+    --output ~/.cache/voixful/models/qwen3-asr-0.6b-v2.aimodel
 python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-1.7B \
     --windows 1200,1600,2000,2400,2700,3000 \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel          # ~72 s, 18.5 GB peak RSS
+    --output ~/.cache/voixful/models/qwen3-asr-1.7b-v2.aimodel          # ~72 s, 18.5 GB peak RSS
 ```
 
 Every build tried on 2026-12-10 (parity = text-identical to upstream fp32 `transcribe` on the 49-clip
@@ -284,8 +284,7 @@ slower than MLX 4-bit (both sizes) and 6-bit (1.7B; 0.6B on the 25.7 s clip). Si
 (int4: 676 / 1573), peak footprint 1.35 / 2.2 GB (int4 1.35 / 2.2), engine init 37 ms (functions
 load on the first pass: fresh specialization 3.2 / 7.0 s, int4 4.3 / 9.0 s). Load stress (MPSGraph
 `WhileOpHandler` rule): 10 fresh + 50 cached loads in a bench binary and in the `voixful` CLI, 0/240
-crashes. Transcripts of every clip any build gets wrong: `~/repos/voixful-models/parity-results/`.
-The int4 assets are kept outside `2026-12/` (`2026-12-int4-not-wired/`). `--hess-cache` stores the
+crashes. The int4 assets were not kept. `--hess-cache` stores the
 GPTQ calibration Hessians so int4 variants can be screened without recomputing them.
 
 Previous int4 recipe (not shipped any more):
@@ -294,11 +293,11 @@ Previous int4 recipe (not shipped any more):
 # 0.6B (windows 12 / 20 / 30 s)
 python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-0.6B \
     --llm4 all --head4 --round4 gptq --calib calib.txt \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+    --output ~/.cache/voixful/models/qwen3-asr-0.6b-v2.aimodel
 # 1.7B (windows 12 / 16 / 20 / 24 / 27 / 30 s: its prefill is compute-bound, so finer windows pay)
 python -m qwen3_asr_convert.convert --graph v3 --model Qwen/Qwen3-ASR-1.7B \
     --windows 1200,1600,2000,2400,2700,3000 --llm4 all --head4 --round4 gptq --calib calib.txt \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel
+    --output ~/.cache/voixful/models/qwen3-asr-1.7b-v2.aimodel
 ```
 
 `calib.txt` lists one wav per line. The shipped assets used 36 clips, none of them in the parity set:
@@ -364,10 +363,10 @@ int4 (uint4 + zero point: 1.6x slower than int8).
 ```sh
 python -m qwen3_asr_convert.convert --graph v4 --model Qwen/Qwen3-ASR-0.6B \
     --windows 1200,1600,2000,2400,2700,3000 --llm-block 64 --loop-opts fattn --head2 256 \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-0.6b-v2.aimodel
+    --output ~/.cache/voixful/models/qwen3-asr-0.6b-v2.aimodel
 python -m qwen3_asr_convert.convert --graph v4 --model Qwen/Qwen3-ASR-1.7B \
     --windows 1200,1600,2000,2400,2700,3000 --llm-block 32 --loop-opts fattn --head2 256 \
-    --output ~/repos/voixful-models/2026-12/qwen3-asr-1.7b-v2.aimodel          # ~90 s, 20.7 GB peak RSS
+    --output ~/.cache/voixful/models/qwen3-asr-1.7b-v2.aimodel          # ~90 s, 20.7 GB peak RSS
 ```
 
 `qwen3_asr_convert/fast4.py`. Functions and engine contract are v3's (`encode_<W>`, `prefill_q3_<W>`, ONE

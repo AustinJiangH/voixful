@@ -15,7 +15,7 @@ back to the asset's own `step_cohere2` otherwise.
 
 Usage:
   python -m cohere2_convert.decoder --model nano \\
-      --output ~/repos/voixful-models/2026-12/<asset>.aimodel/decoder.aimodel [--unroll 8]
+      --output ~/.cache/voixful/models/<asset>.aimodel/decoder.aimodel [--unroll 8]
 """
 
 from __future__ import annotations
