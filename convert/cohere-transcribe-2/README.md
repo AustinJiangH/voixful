@@ -274,6 +274,9 @@ reasons for this.
   The Instruments `Core AI` template records zero ANE intervals and the same
   GPU command buffers as `.gpu`. So "ANE" and "GPU" are the same placement
   here, and the 5.2 ms/step in the table below was an uncontended GPU.
+  (That changed on macOS 27.3 / 26C62: `.neuralEngine` now really dispatches
+  ANE regions and aborts in `ANERegion.mm` with MPSGraph error -19, so after
+  0.7.1 both instances default to `.gpu`.)
 - **Per-op CPU encoding dominates, and every dispatch waits in the GPU queue.**
   A step is ~760 primitive ops. The Time Profiler shows the CPU encoding them
   one by one (`GPURegionRuntime::encodeOp`, buffer allocation). The GPU work

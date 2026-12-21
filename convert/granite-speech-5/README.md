@@ -113,7 +113,9 @@ group size), ~400 MB of the asset. Asset: **2093 MB** (`du -sm`).
 
 **Placement.** The engine specializes the asset per placement kind
 (`VOIXFUL_COMPUTE` encoder, `VOIXFUL_COMPUTE_DECODE` LLM); the 0.x defaults were **ANE for
-both** (the v2 asset runs on the GPU), which coalesces to a single specialization:
+both** (the v2 asset runs on the GPU), which coalesces to a single specialization.
+After 0.7.1 every asset defaults to the GPU for both (the ANE aborts in MPSGraph
+on macOS 27.3); `VOIXFUL_COMPUTE=ane` still selects it. 0.x measurements:
 
 | | encode 5.5 s | encode 25 s | transcripts |
 |---|---|---|---|

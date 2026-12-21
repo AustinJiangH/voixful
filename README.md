@@ -427,7 +427,7 @@ the 5.5 s `fixtures/sample.wav` unless a row names another length:
 | Granite Speech 5.0 2B (v2 asset, 25.7 s clip) | ~0.63 s | encode 79 / prefill + 50-token decode in ONE loop dispatch (10 s clip: 333 ms total; one loop function per asset since 2026-12-09) | punctuated multilingual SALM; GPU, fp16 int8-b32; 0.82 GB peak footprint (palette4: 1.5 s on 5.5 s, 63 ms/step); `GRANITE5_TRACE=1` |
 | Canary-Qwen 2.5B (v2 asset) | ~0.3 / ~0.5 s (10 / 25.7 s) | encode 23–34 ms, prefill 30–49 ms, decode ~8.5 ms/token (one loop dispatch); `--bullets` adds ~0.35–0.45 s | best punctuation+casing; palette4 asset was 3.6 / 6.4 s; `CANARY_TRACE=1` |
 | Qwen3-ASR 0.6B (v2 asset, 25.7 s clip) | ~0.24 s | mel 2 / encode 26 / prefill 21 + 56 tokens in ONE loop dispatch (~3.3 ms/step; 10 s clip: ~0.12 s) | multilingual; GPU; int8 LLM, v4 graph (parity 42/49 vs MLX 4/6/8-bit 10/23/25); 2.1 GB peak footprint; `QWEN3_TRACE=1` |
-| Cohere Transcribe 2 Nano | ~0.045 s | v2 asset: mel 1 / encode 9 / 25 tokens × 1.4 ms (10 s clip: 54 ms total, encode 12; 25.7 s: 94 ms, encode 17 — mlx-audio bf16 on the same clips: 59 / 103 ms) | GPU (the "ANE" placement runs the same Metal path); fast encoder (composite ops, int8 weights, 5–35 s windows) + `decoder.aimodel` (8 tokens per dispatch, prompt prefill); 0.82 GB peak footprint; published 0.5.0 asset: 93 / 157 ms; `COHERE2_TRACE=1` |
+| Cohere Transcribe 2 Nano | ~0.045 s | v2 asset: mel 1 / encode 9 / 25 tokens × 1.4 ms (10 s clip: 54 ms total, encode 12; 25.7 s: 94 ms, encode 17 — mlx-audio bf16 on the same clips: 59 / 103 ms) | GPU; fast encoder (composite ops, int8 weights, 5–35 s windows) + `decoder.aimodel` (8 tokens per dispatch, prompt prefill); 0.82 GB peak footprint; published 0.5.0 asset: 93 / 157 ms; `COHERE2_TRACE=1` |
 | Cohere Transcribe 2 (2B) | ~0.095 s | v2 asset: mel 1 / encode 33 / 25 tokens × 2.5 ms (10 s clip: 121 ms total, encode 46; 25.7 s: 196 ms, encode 74 — mlx-audio bf16: 126 / 229 ms) | as for Nano; 2.75 GB peak footprint (published 0.5.0 asset: 1.05 GB, 277 / 474 ms); WER 4.97 |
 | Qwen3-ASR 1.7B (v2 asset, 25.7 s clip) | ~0.50 s | mel 2 / encode 31 / prefill 48 + 56 tokens in ONE loop dispatch (~7.6 ms/step; 10 s clip: ~0.28 s) | multilingual, 5.76 WER; GPU; int8 LLM, v4 graph (parity 45/49 vs MLX 4/6/8-bit 18/33/33); 2.2 GB peak footprint |
 
@@ -439,7 +439,11 @@ the 5.5 s `fixtures/sample.wav` unless a row names another length:
   `VOIXFUL_SETTLE_MS=<ms>` emulates capture idle for CLI benchmarking).
 - **Tracing**: `NEMOTRON_TRACE=1` / `PARAKEET_TRACE=1` / `COHERE_TRACE=1` / `COHERE2_TRACE=1` print
   per-utterance stage breakdowns to stderr.
-- **Placement**: `VOIXFUL_COMPUTE=gpu|ane|cpu` pins whole-model specialization;
+- **Placement**: every model specializes for the **GPU** by default; nothing runs on
+  the Neural Engine unless asked (on macOS 27.3 the ANE path aborts the process inside
+  MPSGraph on the Cohere Transcribe 2 assets). `VOIXFUL_COMPUTE=gpu|ane|cpu` pins
+  whole-model specialization, `VOIXFUL_COMPUTE=auto` restores Core AI's
+  auto-partitioned placement (the unset default through 0.7.1, may use the ANE);
   `VOIXFUL_COMPUTE_DECODE=...` pins the decode-side second instance;
   `VOIXFUL_COHERE_DECODER_ASSET=<path>` sources Cohere decoder functions from the
   decoder-only companion asset. Measured on the old 0.x palette4 assets:

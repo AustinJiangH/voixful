@@ -131,8 +131,9 @@ encoder-compute effect, below) and doubled the asset, so it is not used.
 ## Compute placement & accuracy of the 0.x assets (measured, M5 Pro)
 
 The engine specializes the asset twice (an encoder instance and a decoder instance;
-Core AI has no per-function options API). The **default is encode→CPU,
-decode→ANE**. Override with `VOIXFUL_COMPUTE` (encoder) and
+Core AI has no per-function options API). The **default was encode→CPU,
+decode→ANE**; after 0.7.1 it is encode→CPU, decode→GPU (nothing on the ANE by
+default; it aborts in MPSGraph on macOS 27.3), and v2 assets run both on the GPU. Override with `VOIXFUL_COMPUTE` (encoder) and
 `VOIXFUL_COMPUTE_DECODE` (decoder). If both resolve to the same unit, the two
 instances coalesce.
 
