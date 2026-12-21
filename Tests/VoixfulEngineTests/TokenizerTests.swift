@@ -203,10 +203,8 @@ final class TokenizerTests: XCTestCase {
 
     /// Write a one-piece-per-line vocab to a temp file and load it.
     private func syntheticTokenizer(_ pieces: [String]) throws -> Tokenizer {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vocab-\(UUID().uuidString).txt")
+        let url = scratchFile("vocab", ext: "txt")
         try pieces.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return try Tokenizer(vocabURL: url)
     }
 

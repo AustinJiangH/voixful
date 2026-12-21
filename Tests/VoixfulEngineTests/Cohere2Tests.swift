@@ -144,10 +144,8 @@ final class Cohere2Tests: XCTestCase {
         // tokens, a stray 0xFF, "!"
         let table: [[UInt8]] = [Array("Hi ".utf8), [0xE4], [0xBD], [0xA0], [0xFF], Array("!".utf8)]
         let json: [String: Any] = ["format": 1, "tokens_b64": table.map { Data($0).base64EncodedString() }]
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cohere2-tokens-\(UUID().uuidString).json")
+        let url = scratchFile("cohere2-tokens", ext: "json")
         try JSONSerialization.data(withJSONObject: json).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
         let d = try GraniteBPEDetokenizer(tokensURL: url)
 
         XCTAssertEqual(d.decodeLossy([0, 1, 2, 3, 5]), "Hi 你!")           // byte tokens assemble
