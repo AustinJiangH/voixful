@@ -165,7 +165,7 @@ target(s) you want:
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/AustinJiangH/voixful.git", from: "0.7.1"),
+    .package(url: "https://github.com/AustinJiangH/voixful.git", from: "0.7.2"),
 ],
 targets: [
     .target(name: "MyApp", dependencies: [
