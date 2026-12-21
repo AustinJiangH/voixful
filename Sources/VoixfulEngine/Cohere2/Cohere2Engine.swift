@@ -214,13 +214,16 @@ public actor Cohere2Engine {
         // Two specialized instances of the SAME asset so the encoder and the
         // decoder can land on different compute units (Core AI has no
         // per-function placement API). Coalesces to one when both resolve to the
-        // same unit. Defaults measured — see convert/cohere-transcribe-2/README.md.
+        // same unit. Both default to the GPU (`VOIXFUL_COMPUTE[_DECODE]` override):
+        // the old ANE default ran on the same Metal path as the GPU on earlier OS
+        // builds, and on macOS 27.3 (26C62) it aborts inside MPSGraph (see ComputeUnit.swift and
+        // convert/cohere-transcribe-2/README.md).
         //
         // The fast decoder (`decode_k<K>`, see `decodeUnrolled`) may ship as a
         // companion asset inside this one, `decoder.aimodel/` — added to an
         // existing asset without re-exporting its encoder. When present it is
         // the decode instance; otherwise the asset's own functions are.
-        let encKind = Self.encodeComputeKind, decKind = Self.decodeComputeKind
+        let encKind = ComputeKind.primary(), decKind = ComputeKind.decode()
         let companion = modelURL.appendingPathComponent(Self.companionDecoderName)
         let env = ProcessInfo.processInfo.environment
         let hasCompanion = env["VOIXFUL_COHERE2_COMPANION"] != "0" && env["VOIXFUL_COHERE2_UNROLL"] != "1"
@@ -229,16 +232,16 @@ public actor Cohere2Engine {
         let decModel: AIModel
         do {
             if hasCompanion {
-                async let enc = Self.specialize(modelURL, Self.options(encKind))
-                async let dec = Self.specialize(companion, Self.options(decKind))
+                async let enc = Self.specialize(modelURL, encKind.options)
+                async let dec = Self.specialize(companion, decKind.options)
                 encModel = try await enc
                 decModel = try await dec
             } else if encKind == decKind {
-                encModel = try await Self.specialize(modelURL, Self.options(encKind))
+                encModel = try await Self.specialize(modelURL, encKind.options)
                 decModel = encModel
             } else {
-                async let enc = Self.specialize(modelURL, Self.options(encKind))
-                async let dec = Self.specialize(modelURL, Self.options(decKind))
+                async let enc = Self.specialize(modelURL, encKind.options)
+                async let dec = Self.specialize(modelURL, decKind.options)
                 encModel = try await enc
                 decModel = try await dec
             }
@@ -249,7 +252,7 @@ public actor Cohere2Engine {
         self.decodeModel = decModel
         if let c = aligner?.config.companion {
             do {
-                self.headsModel = try await Self.specialize(modelURL.appendingPathComponent(c), Self.options(encKind))
+                self.headsModel = try await Self.specialize(modelURL.appendingPathComponent(c), encKind.options)
             } catch {
                 throw ASRError.modelLoadFailed("specialize(\(c)): \(error)")
             }
@@ -300,41 +303,6 @@ public actor Cohere2Engine {
     }
 
     // MARK: - Compute placement
-
-    private enum ComputeKind: Equatable { case cpu, gpu, ane, auto }
-
-    private static func kind(from env: String?) -> ComputeKind? {
-        switch env?.lowercased() {
-        case "cpu": return .cpu
-        case "gpu": return .gpu
-        case "ane", "neuralengine", "neural-engine": return .ane
-        case "auto", "default": return .auto
-        default: return nil
-        }
-    }
-
-    /// Encoder placement. `VOIXFUL_COMPUTE` overrides.
-    private static var encodeComputeKind: ComputeKind {
-        kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"]) ?? defaultEncodeKind
-    }
-    /// Decoder placement. `VOIXFUL_COMPUTE_DECODE` overrides; else follows
-    /// `VOIXFUL_COMPUTE` when set; else the measured default.
-    private static var decodeComputeKind: ComputeKind {
-        if let d = kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE_DECODE"]) { return d }
-        if let c = kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"]) { return c }
-        return defaultDecodeKind
-    }
-    private static let defaultEncodeKind: ComputeKind = .ane
-    private static let defaultDecodeKind: ComputeKind = .ane
-
-    private static func options(_ k: ComputeKind) -> SpecializationOptions {
-        switch k {
-        case .cpu: return SpecializationOptions(preferredComputeUnitKind: .cpu)
-        case .gpu: return SpecializationOptions(preferredComputeUnitKind: .gpu)
-        case .ane: return SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
-        case .auto: return .default
-        }
-    }
 
     private static func specialize(_ url: URL, _ opts: SpecializationOptions) async throws -> AIModel {
         if let cached = try AIModelCache.default.model(for: url, options: opts) {

@@ -163,31 +163,28 @@ public actor Qwen3ASREngine {
         // Two specialized instances of the SAME asset so the audio encoder and
         // the AR decoder can land on DIFFERENT compute units — the sanctioned
         // per-function-placement workaround (Core AI has no per-function options
-        // API; same split Cohere uses). Measured on this asset: the audio tower
-        // is faster AND accurate on CPU, whereas ANE's fp16 compute flips argmax
-        // on its embeds (→ a wrong-but-plausible transcript); the AR decoder is
-        // ~3× faster on ANE and stays correct when fed the CPU-computed embeds.
-        // So the default is encode→CPU, decode→ANE (fast + correct); the split
-        // coalesces to one instance when both resolve to the same unit.
+        // API; same split Cohere uses). Measured on the v1 asset: the audio tower
+        // is faster AND accurate on CPU, whereas the ANE's fp16 compute flips
+        // argmax on its embeds (→ a wrong-but-plausible transcript), so v1 keeps
+        // the encoder on the CPU; its AR decoder used to default to the ANE and
+        // now defaults to the GPU (no ANE by default — see ComputeUnit.swift).
+        // The split coalesces to one instance when both resolve to the same unit.
         // v2 assets are built for the GPU (fp16 int8-b32 graphs, in-graph decode loop):
         // both functions default to it; the VOIXFUL_COMPUTE[_DECODE] overrides still apply.
-        let env = ProcessInfo.processInfo.environment
-        let encKind = isV2 ? (Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu) : Self.encodeComputeKind
-        let decKind = isV2
-            ? (Self.kind(from: env["VOIXFUL_COMPUTE_DECODE"]) ?? Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu)
-            : Self.decodeComputeKind
+        let encKind = isV2 ? ComputeKind.primary() : Self.v1EncodeComputeKind()
+        let decKind = ComputeKind.decode()
         let encModel: AIModel
         let decModel: AIModel
         do {
             if encKind == decKind {
-                encModel = try await Self.specialize(modelURL, Self.options(encKind))
+                encModel = try await Self.specialize(modelURL, encKind.options)
                 decModel = encModel
             } else {
                 // Independent specializations of the same asset — run concurrently
                 // so cold-start is max(enc, dec), not enc + dec (each is multi-second
                 // on the 1.7B).
-                async let enc = Self.specialize(modelURL, Self.options(encKind))
-                async let dec = Self.specialize(modelURL, Self.options(decKind))
+                async let enc = Self.specialize(modelURL, encKind.options)
+                async let dec = Self.specialize(modelURL, decKind.options)
                 encModel = try await enc
                 decModel = try await dec
             }
@@ -239,43 +236,14 @@ public actor Qwen3ASREngine {
         return .float32
     }
 
-    /// Compute-unit selection as a small comparable token so the two instances
-    /// coalesce when they resolve to the same unit.
-    private enum ComputeKind: Equatable { case cpu, gpu, ane, auto }
-
-    private static func kind(from env: String?) -> ComputeKind? {
-        switch env?.lowercased() {
-        case "cpu": return .cpu
-        case "gpu": return .gpu
-        case "ane", "neuralengine", "neural-engine": return .ane
-        case "auto", "default": return .auto
-        default: return nil
-        }
-    }
-
-    /// Encode-instance placement — CPU by default (the audio tower is fastest AND
-    /// accurate there; ANE fp16 flips argmax on its embeds). `VOIXFUL_COMPUTE`
-    /// overrides.
-    private static var encodeComputeKind: ComputeKind {
-        kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"]) ?? .cpu
-    }
-    /// Decode-instance placement — ANE by default (~3× faster and correct on the
-    /// CPU-computed embeds). `VOIXFUL_COMPUTE_DECODE` overrides; otherwise it
-    /// follows `VOIXFUL_COMPUTE` when that is set (so pinning the whole model to
-    /// one unit still works), else ANE.
-    private static var decodeComputeKind: ComputeKind {
-        if let d = kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE_DECODE"]) { return d }
-        if let c = kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"]) { return c }
-        return .ane
-    }
-
-    private static func options(_ k: ComputeKind) -> SpecializationOptions {
-        switch k {
-        case .cpu: return SpecializationOptions(preferredComputeUnitKind: .cpu)
-        case .gpu: return SpecializationOptions(preferredComputeUnitKind: .gpu)
-        case .ane: return SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
-        case .auto: return .default
-        }
+    /// v1 encode-instance placement — CPU by default (the audio tower is fastest
+    /// AND accurate there; the ANE's fp16 compute flips argmax on its embeds).
+    /// `VOIXFUL_COMPUTE` overrides. Decode placement is `ComputeKind.decode()`
+    /// (GPU by default).
+    static func v1EncodeComputeKind(
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ComputeKind {
+        ComputeKind(envValue: env["VOIXFUL_COMPUTE"]) ?? .cpu
     }
 
     /// Specialize the asset with `opts`, reusing the process cache. Static so the

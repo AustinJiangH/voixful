@@ -126,25 +126,22 @@ public actor Granite5Engine {
 
         // Two specialized instances of the SAME asset so the encoder and the LLM
         // can land on different compute units (Core AI has no per-function
-        // placement API). Defaults chosen by measurement — see
-        // convert/granite-speech-5/README.md. Coalesces to one instance when both
-        // resolve to the same unit.
-        // v2 assets are built for the GPU (fp16 int8-b32 graphs, in-graph decode loop):
-        // both functions default to it; the VOIXFUL_COMPUTE[_DECODE] overrides still apply.
-        let env = ProcessInfo.processInfo.environment
-        let encKind = isV2 ? (Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu) : Self.encodeComputeKind
-        let decKind = isV2
-            ? (Self.kind(from: env["VOIXFUL_COMPUTE_DECODE"]) ?? Self.kind(from: env["VOIXFUL_COMPUTE"]) ?? .gpu)
-            : Self.decodeComputeKind
+        // placement API). Coalesces to one instance when both resolve to the
+        // same unit. Both default to the GPU: v2 assets are built for it (fp16
+        // int8-b32 graphs, in-graph decode loop), and the v1 assets' old ANE
+        // default is gone (no ANE by default — see ComputeUnit.swift). The
+        // VOIXFUL_COMPUTE[_DECODE] overrides still apply.
+        let encKind = ComputeKind.primary()
+        let decKind = ComputeKind.decode()
         let encModel: AIModel
         let decModel: AIModel
         do {
             if encKind == decKind {
-                encModel = try await Self.specialize(modelURL, Self.options(encKind))
+                encModel = try await Self.specialize(modelURL, encKind.options)
                 decModel = encModel
             } else {
-                async let enc = Self.specialize(modelURL, Self.options(encKind))
-                async let dec = Self.specialize(modelURL, Self.options(decKind))
+                async let enc = Self.specialize(modelURL, encKind.options)
+                async let dec = Self.specialize(modelURL, decKind.options)
                 encModel = try await enc
                 decModel = try await dec
             }
@@ -192,47 +189,6 @@ public actor Granite5Engine {
     static func audioRows(encFrames: Int) -> Int { ((encFrames + 14) / 15) * 3 }
 
     // MARK: - Compute placement
-
-    private enum ComputeKind: Equatable { case cpu, gpu, ane, auto }
-
-    private static func kind(from env: String?) -> ComputeKind? {
-        switch env?.lowercased() {
-        case "cpu": return .cpu
-        case "gpu": return .gpu
-        case "ane", "neuralengine", "neural-engine": return .ane
-        case "auto", "default": return .auto
-        default: return nil
-        }
-    }
-
-    /// Encoder placement. `VOIXFUL_COMPUTE` overrides.
-    private static var encodeComputeKind: ComputeKind {
-        kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"]) ?? defaultEncodeKind
-    }
-    /// LLM placement. `VOIXFUL_COMPUTE_DECODE` overrides; else follows
-    /// `VOIXFUL_COMPUTE` when set; else the measured default.
-    private static var decodeComputeKind: ComputeKind {
-        if let d = kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE_DECODE"]) { return d }
-        if let c = kind(from: ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"]) { return c }
-        return defaultDecodeKind
-    }
-    // Measured (M5 Pro, palette4 encoder / palette6 LLM): the encoder on the
-    // ANE produced transcripts identical to the CPU encoder on all five test
-    // clips (en fixture, en+fr 25 s upstream sample, de/es/ja) while running
-    // ~3-5x faster (125 ms vs 392 ms @5.5 s; 1.1 s vs 6.1 s @25 s) — unlike
-    // Qwen3-ASR, whose audio tower flips argmax in fp16. Both on the ANE also
-    // means ONE specialization (half the cold-start + memory of a split).
-    private static let defaultEncodeKind: ComputeKind = .ane
-    private static let defaultDecodeKind: ComputeKind = .ane
-
-    private static func options(_ k: ComputeKind) -> SpecializationOptions {
-        switch k {
-        case .cpu: return SpecializationOptions(preferredComputeUnitKind: .cpu)
-        case .gpu: return SpecializationOptions(preferredComputeUnitKind: .gpu)
-        case .ane: return SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
-        case .auto: return .default
-        }
-    }
 
     private static func specialize(_ url: URL, _ opts: SpecializationOptions) async throws -> AIModel {
         if let cached = try AIModelCache.default.model(for: url, options: opts) {

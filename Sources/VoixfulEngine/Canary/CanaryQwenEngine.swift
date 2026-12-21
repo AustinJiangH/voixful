@@ -126,10 +126,9 @@ public actor CanaryQwenEngine {
             tokensURL: modelURL.appendingPathComponent("tokens.json"))
         self.melExtractor = MelExtractor(frameStartOffset: (512 - 400) / 2)
 
-        // v2 assets default to the GPU (the loop graph is built for it);
-        // VOIXFUL_COMPUTE still overrides.
-        let opts = isV2 && ProcessInfo.processInfo.environment["VOIXFUL_COMPUTE"] == nil
-            ? SpecializationOptions(preferredComputeUnitKind: .gpu) : specializationOptions()
+        // GPU by default (the v2 loop graph is built for it); VOIXFUL_COMPUTE
+        // overrides.
+        let opts = specializationOptions()
         do {
             if let cached = try AIModelCache.default.model(for: modelURL, options: opts) {
                 self.model = cached
